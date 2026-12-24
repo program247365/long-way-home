@@ -35,8 +35,13 @@ On the other side, that number arrives as an ordinary borrow:
 
 ```blood
 @export("g_frame")
-pub fn frame(mut w: World, dt: f32, hold: u32, aspect: f32) {
-    w.advance(dt, hold != 0)
+pub fn frame(mut w: World, dt: f32, input: u32, aspect: f32) {
+    if input & PAUSED != 0 {
+        w.render(0.0, aspect)
+        w.paused()
+        return
+    }
+    w.advance(dt, input & HOLD != 0)
     w.render(dt, aspect)
 }
 ```
@@ -56,6 +61,11 @@ their order in `world.blood` and the numbers in `shell.js` have to agree. `out` 
 3. `World.render` writes the list of shapes.
 4. The page uploads the list and draws it with one call.
 5. The page passes this frame's sound bits to the audio thread.
+
+**Pausing** needed no new state in `World`, because rules and drawing were already separate: skip
+`advance`, draw, and put a sign on top. The page draws a paused picture once, then does no work until
+you come back or the window changes shape. It also ignores the button coming up while paused. Otherwise
+you'd let go of your planet by reaching for `p`.
 
 ## The rules
 

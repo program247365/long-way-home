@@ -23,7 +23,7 @@ for (let run = 0; run < 12; run++) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     if (seed / 0x7fffffff < 0.07) hold ^= 1;
     const start = performance.now();
-    exports.g_frame(at, STEPS[run % 6], hold, run % 2 ? 1.78 : 0.46);
+    exports.g_frame(at, STEPS[run % 6], i % 500 < 9 ? hold | 2 : hold, run % 2 ? 1.78 : 0.46);
     times.push(performance.now() - start);
     check(ints[0] <= 4096, `run ${run} frame ${i}: ${ints[0]} instances`);
     check(head.subarray(6, 22).every(Number.isFinite), `run ${run} frame ${i}: uniforms are not finite`);

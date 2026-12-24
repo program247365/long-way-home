@@ -260,7 +260,7 @@ fn World.figure(mut w: World, p: Pose, flail: f32, reach: bool) {
     if reach { w.part(p, 5.0, 6.0, 8.0, 40.0, 5.0, SUIT) } else { w.part(p, 5.0, 6.0, 17.0 + b * 0.4, -4.0 - a, 5.0, SUIT) }
 }
 
-fn World.hero(mut w: World) {
+fn World.hero(mut w: World, dt: f32) {
     if w.tether != 0 {
         let e = w.ents[(w.tether - 1).to_u64()]
         let out: f32 = unit(w.rope_t * 14.0)
@@ -274,7 +274,8 @@ fn World.hero(mut w: World) {
             w.dot(w.x + w.vx / s * d, w.y + w.vy / s * d, if w.gold { 4.0 } else { 2.4 }, 14.0, faded(if w.gold { GOLD } else { WHITE }, a))
         }
     }
-    if w.safe > 0.0 && w.nova <= 0.0 && sin(w.clock * 40.0) > 0.3 { return }
+    // Blink while nothing can hurt us, but never freeze on the blink.
+    if dt > 0.0 && w.safe > 0.0 && w.nova <= 0.0 && sin(w.clock * 40.0) > 0.3 { return }
     w.dot(w.x, w.y, 4.0, if w.nova > 0.0 { 130.0 } else { 62.0 }, faded(w.heat(), 0.55))
     let (x, y) = w.eye(w.x, w.y)
     let ux = if w.tall { -w.uy } else { w.ux }
@@ -461,6 +462,12 @@ fn World.homecoming(mut w: World) {
     if w.mode_t > 2.0 { w.text("PRESS TO GET LOST AGAIN", 0.0, -hh + 60.0, 32.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0))) }
 }
 
+pub fn World.paused(mut w: World) {
+    w.shade(0xa010060a)
+    w.text("PAUSED", 0.0, 40.0, 150.0, CYAN)
+    w.text("HOLD TO CARRY ON", 0.0, -90.0, 44.0, WHITE)
+}
+
 /// Draw the frame. Order is depth: the first instance is furthest away.
 pub fn World.render(mut w: World, dt: f32, aspect: f32) {
     w.look(dt, aspect)
@@ -473,7 +480,7 @@ pub fn World.render(mut w: World, dt: f32, aspect: f32) {
     w.things()
     if !w.landed && w.mode != DEAD {
         w.wake()
-        w.hero()
+        w.hero(dt)
     }
     w.embers()
     if w.uni[7] > -w.view_l - 260.0 && w.mode != HOME {

@@ -7,12 +7,12 @@ figures here as a snapshot.
 
 | Step | Bytes |
 |---|---:|
-| `blood build --opt z` | 35,156 |
-| drop unused exports (`wasm-metadce`) | 32,196 |
-| `wasm-opt -Oz --converge` | 29,759 |
-| `index.html`: wasm, shaders and script in one file | 27,668 |
-| over the wire, gzip | 19,544 |
-| **over the wire, brotli** | **18,431** |
+| `blood build --opt z` | 35,331 |
+| drop unused exports (`wasm-metadce`) | 32,349 |
+| `wasm-opt -Oz --converge` | 29,909 |
+| `index.html`: wasm, shaders and script in one file | 28,503 |
+| over the wire, gzip | 20,084 |
+| **over the wire, brotli** | **18,849** |
 
 `build.mjs` fails if the last number passes 32 KB, so growth is a decision and not an accident.
 
@@ -27,7 +27,7 @@ formatting code. Digits are drawn one at a time by `World.number`.
 
 **Drop what nobody calls.** Blood exports runtime helpers alongside your functions. An export
 counts as used, so `wasm-opt` alone must keep it. `wasm-metadce` is told the seven names the page
-uses and removes the rest: 2,960 bytes.
+uses and removes the rest: 2,982 bytes.
 
 **Optimise for size.** The speed settings double the wasm for time nobody will notice:
 

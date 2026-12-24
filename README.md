@@ -8,7 +8,7 @@ including the levels, the font, the music and the dog.
 
 **Hold** any key, the mouse or a finger to swing on the nearest planet. **Let go** to fly.
 Let go while the dotted line is gold for a perfect launch. Don't let the void catch you.
-`m` mutes.
+`p`, `Esc` or the button in the corner pauses, and so does leaving the tab. `m` mutes.
 
 ## Run it
 

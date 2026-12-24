@@ -57,7 +57,7 @@ blood.g_init(world);
 // Audio runs a second copy of the module on its own thread.
 let audio, port, muted = false;
 const listen = async () => {
-  if (muted) return;
+  if (muted || paused) return;
   if (audio) return audio.resume();
   audio = new AudioContext({ latencyHint: "interactive" });
   // A data URL, unlike a blob, also loads when the page is opened straight from disk.
@@ -67,7 +67,23 @@ const listen = async () => {
   port = node.port;
 };
 
-let held = 0;
+// The pause button is on screen exactly when there is something to pause.
+const button = document.querySelector("button");
+const PAUSED = 2;
+let held = 0, paused = 0;
+const pause = () => {
+  if (button.hidden) return;
+  button.hidden = true;
+  paused = PAUSED;
+  audio?.suspend();
+};
+const resume = () => {
+  button.hidden = false;
+  paused = 0;
+  listen().catch(console.warn);
+};
+const pauses = (e) => /^(p|escape)$/i.test(e.key);
+
 const press = (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "m") {
@@ -76,21 +92,25 @@ const press = (e) => {
   }
   if (e.cancelable) e.preventDefault();
   if (e.repeat) return;
+  if (pauses(e)) return paused ? resume() : pause();
   held = 1;
-  listen().catch(console.warn);
+  resume();
 };
-const release = () => { held = 0; };
+// Letting go while paused doesn't count, so a swing is still a swing when you come back.
+const release = (e) => { if (!paused && !pauses(e)) held = 0; };
+button.addEventListener("pointerdown", (e) => { e.stopPropagation(); pause(); });
+addEventListener("blur", pause);
+document.addEventListener("visibilitychange", () => document.hidden && pause());
 // A finger going down does not unlock sound, only one coming up does.
 addEventListener("pointerup", () => listen().catch(console.warn));
 addEventListener("pointerdown", press);
 addEventListener("keydown", press);
 ["pointerup", "pointercancel", "keyup", "blur"].forEach((type) => addEventListener(type, release));
 addEventListener("contextmenu", (e) => e.preventDefault());
-document.addEventListener("visibilitychange", () => audio && (document.hidden ? audio.suspend() : listen()));
 
 // If frames run long, draw fewer pixels rather than fewer frames. The floor is about half,
 // because a phone in low power mode runs at 30 whatever we draw.
-let quality = 1, slow = 0, last = 0;
+let quality = 1, slow = 0, last = 0, drawn = 0;
 const frame = (now) => {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, 0.05);
@@ -100,18 +120,22 @@ const frame = (now) => {
 
   const ratio = Math.min(devicePixelRatio, 2) * quality;
   const w = Math.round(innerWidth * ratio), h = Math.round(innerHeight * ratio);
-  if (canvas.width !== w || canvas.height !== h) {
+  const resized = canvas.width !== w || canvas.height !== h;
+  // A paused picture needs drawing once, and again only if the window changes shape.
+  if (paused && drawn && !resized) return;
+  drawn = paused;
+  if (resized) {
     canvas.width = w;
     canvas.height = h;
     gl.viewport(0, 0, w, h);
   }
 
-  blood.g_frame(world, dt, held, w / h);
+  blood.g_frame(world, dt, held | paused, w / h);
   gl.uniform4fv(uniforms, floats.subarray(UNIFORMS, UNIFORMS + 16));
   gl.bufferSubData(gl.ARRAY_BUFFER, 0, instances, 0, ints[COUNT] * 32);
   gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ints[COUNT]);
 
-  port?.postMessage([ints[SOUND], ints[NOTE], floats[ENERGY]]);
+  if (!paused) port?.postMessage([ints[SOUND], ints[NOTE], floats[ENERGY]]);
   if (floats[BEST] !== saved) {
     saved = floats[BEST];
     try { localStorage.home = saved; } catch {}

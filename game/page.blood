@@ -18,10 +18,18 @@ pub fn init(mut w: World) {
     w.begin(if w.warp > 0 { PLAY } else { TITLE })
 }
 
+pub const HOLD: u32 = 1
+pub const PAUSED: u32 = 2
+
 /// Advance by `dt` seconds and draw. Afterwards `out[0..insts]` is ready to upload.
 @export("g_frame")
-pub fn frame(mut w: World, dt: f32, hold: u32, aspect: f32) {
-    w.advance(dt, hold != 0)
+pub fn frame(mut w: World, dt: f32, input: u32, aspect: f32) {
+    if input & PAUSED != 0 {
+        w.render(0.0, aspect)
+        w.paused()
+        return
+    }
+    w.advance(dt, input & HOLD != 0)
     w.render(dt, aspect)
 }
 

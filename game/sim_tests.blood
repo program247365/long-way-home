@@ -51,3 +51,12 @@ test "drifting does not get you home" {
     dbg("idle: ${w.deaths} deaths, sector ${w.sector}")
     assert w.mode != HOME && w.deaths > 3
 }
+
+test "a paused frame draws but changes nothing" {
+    let w = blank()
+    w.begin(PLAY)
+    for _ in 0..90u32 { frame(mut w, 0.0166667, 1, 1.7) }
+    let (x, y, clock, held) = (w.x, w.y, w.clock, w.held)
+    for _ in 0..60u32 { frame(mut w, 0.0166667, PAUSED, 1.7) }
+    assert w.x == x && w.y == y && w.clock == clock && w.held == held && w.insts > 0
+}
