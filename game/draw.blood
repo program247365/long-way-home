@@ -1,0 +1,491 @@
+/// Turns the world into one array of instances. The page draws it in a single call.
+/// View units: the short side of the screen is always 1000 across.
+namespace game
+
+/// Shapes the fragment shader knows. Bits above the low four carry a seed.
+pub const K_GLOW: u32 = 0
+pub const K_PLANET: u32 = 1
+pub const K_RING: u32 = 2
+pub const K_SOLID: u32 = 3
+pub const K_ROCK: u32 = 4
+pub const K_MINE: u32 = 5
+pub const K_SKY: u32 = 6
+pub const K_VOID: u32 = 7
+pub const K_FILL: u32 = 8
+pub const K_EARTH: u32 = 9
+
+pub fn World.put(mut w: World, i: Inst) {
+    let n = w.insts.to_u64()
+    if n < INSTS {
+        w.out[n] = i
+        w.insts += 1
+    }
+}
+
+/// Scale a colour's alpha.
+fn faded(color: u32, a: f32) -> u32 {
+    let alpha = unit(a) * (color >> 24).to_f32()
+    (color & 0xffffff) | (alpha.to_u32() << 24)
+}
+
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for i in 0..4u32 {
+        let s = i * 8
+        let v = lerp(((a >> s) & 255).to_f32(), ((b >> s) & 255).to_f32(), unit(t))
+        out |= v.to_u32() << s
+    }
+    out
+}
+
+fn hue(t: f32) -> u32 {
+    let r = (135.0 + 120.0 * sin(t)).to_u32()
+    let g = (135.0 + 120.0 * sin(t + 2.1)).to_u32()
+    let b = (135.0 + 120.0 * sin(t + 4.2)).to_u32()
+    r | (g << 8) | (b << 16) | 0xff000000
+}
+
+/// World to view. On a tall screen the road runs upwards: space has no down.
+fn World.eye(w: World, x: f32, y: f32) -> (f32, f32) {
+    let a = (x - w.cx) * w.scale
+    let b = (y - w.cy) * w.scale
+    if w.tall { (w.jx - b, w.jy + a) } else { (w.jx + a, w.jy + b) }
+}
+
+/// Draw a shape given in world units, unless it is off screen.
+fn World.show(mut w: World, i: Inst) {
+    let (x, y) = w.eye(i.x, i.y)
+    let r = i.r * w.scale
+    let g = i.g * w.scale
+    let far = r + g + (i.hx.abs() + i.hy.abs()) * w.scale
+    if x.abs() > w.uni[0] + far || y.abs() > w.uni[1] + far { return }
+    let hx = i.hx * w.scale
+    let hy = i.hy * w.scale
+    w.put(Inst { x, y, hx: if w.tall { -hy } else { hx }, hy: if w.tall { hx } else { hy }, r, g, ..i })
+}
+
+fn World.dot(mut w: World, x: f32, y: f32, r: f32, g: f32, color: u32) {
+    w.show(Inst { x, y, hx: 0.0, hy: 0.0, r, g, color, kind: K_GLOW })
+}
+
+fn World.line(mut w: World, x: f32, y: f32, x2: f32, y2: f32, r: f32, g: f32, color: u32) {
+    w.show(Inst { x: (x + x2) * 0.5, y: (y + y2) * 0.5, hx: (x2 - x) * 0.5, hy: (y2 - y) * 0.5, r, g, color, kind: K_GLOW })
+}
+
+fn World.ring(mut w: World, x: f32, y: f32, r: f32, g: f32, color: u32) {
+    w.show(Inst { x, y, hx: 0.0, hy: 0.0, r, g, color, kind: K_RING })
+}
+
+/// Move the camera. It leads the astronaut, and pulls back as they speed up.
+fn World.look(mut w: World, dt: f32, aspect: f32) {
+    w.tall = aspect < 1.0
+    w.view_l = 500.0 * (if w.tall { 1.0 / aspect } else { aspect })
+    let wide = clamp(540.0 + w.speed() * 0.14, 540.0, 760.0)
+    // A tall screen sees less to each side but further ahead.
+    w.scale = lerp(w.scale, 500.0 / wide, if w.mode_t < dt { 1.0 } else { ease(2.4, dt) })
+    let lead = w.view_l / w.scale * 0.42
+    let far = (w.x + lead - w.cx).abs() > 3000.0
+    w.cx = lerp(w.cx, w.x + lead, if far { 1.0 } else { ease(9.0, dt) })
+    w.cy = lerp(w.cy, w.y * 0.5, ease(5.0, dt))
+    w.jx = w.jit() * w.shake * 15.0
+    w.jy = w.jit() * w.shake * 15.0
+    let tints: [[f32; 3]; 6] = [
+        [0.30, 0.14, 0.62], [0.62, 0.27, 0.10], [0.08, 0.46, 0.27]
+        [0.08, 0.32, 0.72], [0.74, 0.24, 0.42], [0.20, 0.45, 0.80]
+    ]
+    let at = if w.mode == HOME { 5 } else { w.sector.to_u64() }
+    for i in 0..3u64 { w.tint[i] = lerp(w.tint[i], tints[at][i], ease(1.2, dt)) }
+}
+
+fn World.uniforms(mut w: World) {
+    let edge = (w.void_x - w.cx) * w.scale
+    w.uni = [
+        if w.tall { 500.0 } else { w.view_l }, if w.tall { w.view_l } else { 500.0 }, w.clock, if w.tall { 1.0 } else { 0.0 }
+        w.cx, w.cy, w.scale, edge
+        w.tint[0], w.tint[1], w.tint[2], unit(w.nova)
+        0.0, 0.0, 0.0, 0.0
+    ]
+}
+
+/// Dust between us and the nebula. Speed smears it into streaks.
+fn World.dust(mut w: World) {
+    let span = w.view_l * 2.0 + 300.0
+    for i in 0..150u32 {
+        let h = hash(i, 77)
+        let z: f32 = 0.06 + 0.5 * sq(frac(h))
+        let t: f32 = frac(hash(i, 5)) - w.cx * z / span
+        let a: f32 = (t - std.f32.floor(t) - 0.5) * span
+        let b: f32 = (frac(hash(i, 9)) - 0.5) * 1150.0 - w.cy * z * 0.5
+        let smear: f32 = w.vx * w.pace * z * 0.055
+        let color = faded(0xffffc8b0, 0.16 + 0.7 * z)
+        let i = Inst { x: a, y: b, hx: smear, hy: 0.0, r: 0.2 + 1.3 * z, g: 2.5 + 4.0 * z, color, kind: K_GLOW }
+        w.put(if w.tall { Inst { x: -b, y: a, hx: 0.0, hy: smear, ..i } } else { i })
+    }
+}
+
+fn World.anchor(mut w: World, n: u32, e: Ent) {
+    let colors: [u32; 8] = [0xffd06a5a, 0xff5a8cff, 0xff6ad09a, 0xffc85ad0, 0xff5ac8e8, 0xff9a70ff, 0xffe0b050, 0xff70a0c0]
+    let size: f32 = e.r * (1.0 + 0.13 * e.t * sin(w.clock * 38.0))
+    if e.kind == COMET {
+        for i in 0..5u32 {
+            let k = i.to_f32()
+            w.line(e.x - 24.0, e.y, e.x - 90.0 - 95.0 * k, e.y + sin(w.clock * 9.0 + k) * 16.0, 7.0 - k, 34.0, faded(CYAN, 0.5 - 0.08 * k))
+        }
+    }
+    let color = if e.kind == PLANET { colors[(e.seed % 8).to_u64()] } else if e.kind == MOON { 0xffb8b0a8 } else { 0xfffff0b0 }
+    w.show(Inst { x: e.x, y: e.y, hx: 0.0, hy: 0.0, r: size, g: size * 0.7, color, kind: K_PLANET | ((e.seed & 0xffff) << 4) })
+    if w.aim == n && w.mode != HOME && w.nova <= 0.0 {
+        // The one your next press will catch.
+        let held = w.tether == n
+        let beat: f32 = sin(w.clock * 7.0) * 5.0
+        w.ring(e.x, e.y, e.r + (if held { HUG } else { 24.0 + beat }), 16.0, if held { faded(CYAN, 0.35) } else { faded(WHITE, 0.85) })
+    }
+}
+
+fn World.things(mut w: World) {
+    for i in 0..ENTS {
+        let e = w.ents[i]
+        if e.kind == NONE { continue }
+        if is_anchor(e.kind) {
+            w.anchor(i.to_u32() + 1, e)
+            continue
+        }
+        match e.kind {
+            STAR => {
+                let a: f32 = w.clock * 2.6 + e.x * 0.01
+                let c = cos(a) * e.r
+                let s = sin(a) * e.r
+                w.line(e.x - c, e.y - s, e.x + c, e.y + s, 1.6, 16.0, GOLD)
+                w.line(e.x + s, e.y - c, e.x - s, e.y + c, 1.6, 16.0, GOLD)
+            }
+            ROCK => {
+                let a: f32 = w.clock * (frac(e.seed) - 0.5) * 3.0
+                w.show(Inst { x: e.x, y: e.y, hx: cos(a) * 0.01, hy: sin(a) * 0.01, r: e.r, g: 12.0, color: ROCKY, kind: K_ROCK | ((e.seed & 0xffff) << 4) })
+            }
+            MINE => {
+                let a: f32 = w.clock * 1.4 + frac(e.seed) * 6.0
+                w.show(Inst { x: e.x, y: e.y, hx: cos(a) * 0.01, hy: sin(a) * 0.01, r: e.r, g: 46.0, color: RED, kind: K_MINE })
+            }
+            GATE => {
+                let k: f32 = w.clock * 1.8
+                let wave: f32 = k - std.f32.floor(k)
+                w.ring(e.x, e.y, e.r, 26.0, CYAN)
+                w.ring(e.x, e.y, e.r * (1.0 - 0.45 * wave), 14.0, faded(CYAN, 1.0 - wave))
+                for j in 0..2u32 {
+                    let x: f32 = e.x - 24.0 + 34.0 * j.to_f32()
+                    w.line(x - 14.0, e.y - 24.0, x + 10.0, e.y, 3.0, 16.0, CYAN)
+                    w.line(x - 14.0, e.y + 24.0, x + 10.0, e.y, 3.0, 16.0, CYAN)
+                }
+            }
+            _ => {
+                w.ring(e.x, e.y, 27.0 + 3.0 * sin(w.clock * 6.0), 16.0, GREEN)
+                w.line(e.x - 11.0, e.y, e.x + 11.0, e.y, 4.0, 10.0, GREEN)
+                w.line(e.x, e.y - 11.0, e.x, e.y + 11.0, 4.0, 10.0, GREEN)
+            }
+        }
+    }
+}
+
+fn World.walls(mut w: World) {
+    let half = w.view_l / w.scale + 60.0
+    for i in 0..2u32 {
+        let y = if i == 0 { WALL + 26.0 } else { -WALL - 26.0 }
+        w.line(w.cx - half, y, w.cx + half, y, 1.5, 22.0, faded(PINK, 0.35))
+        let near = unit((w.y / y - 0.62) * 3.0)
+        if near > 0.0 { w.line(w.x - 130.0, y, w.x + 130.0, y, 4.0, 46.0, faded(PINK, near)) }
+    }
+}
+
+fn World.heat(w: World) -> u32 {
+    if w.nova > 0.0 { return hue(w.clock * 14.0) }
+    let s = w.speed()
+    if s < 850.0 { blend(CYAN, PINK, (s - 450.0) / 400.0) } else { blend(PINK, GOLD, (s - 850.0) / 450.0) }
+}
+
+fn World.wake(mut w: World) {
+    let color = w.heat()
+    let x = w.x
+    let y = w.y
+    for i in 0..TRAIL {
+        let k: f32 = 1.0 - i.to_f32() / 40.0
+        let c = if w.nova > 0.0 { hue(w.clock * 14.0 - i.to_f32() * 0.35) } else { color }
+        let tx = w.trail_x[i]
+        let ty = w.trail_y[i]
+        if hypot(tx - x, ty - y) < 200.0 {
+            w.line(x, y, tx, ty, 1.0 + 7.0 * k * k, 6.0 + 20.0 * k, faded(c, 0.75 * k))
+        }
+        x = tx
+        y = ty
+    }
+}
+
+fn World.embers(mut w: World) {
+    for i in 0..PARTS {
+        let a = w.life[i]
+        if a > 0.0 {
+            let x = w.px[i]
+            let y = w.py[i]
+            w.line(x, y, x - w.pvx[i] * 0.028, y - w.pvy[i] * 0.028, 0.6 + 2.6 * a, 5.0 + 9.0 * a, faded(w.pcol[i], a))
+        }
+    }
+}
+
+/// A limb or body part, in the figure's own axes: `f` forwards, `u` towards the head.
+@derive(Copy)
+struct Pose { x: f32, y: f32, ux: f32, uy: f32, s: f32 }
+
+fn World.part(mut w: World, p: Pose, f: f32, u: f32, f2: f32, u2: f32, r: f32, color: u32) {
+    let x = p.x + (p.uy * f + p.ux * u) * p.s
+    let y = p.y + (p.uy * u - p.ux * f) * p.s
+    let x2 = p.x + (p.uy * f2 + p.ux * u2) * p.s
+    let y2 = p.y + (p.uy * u2 - p.ux * f2) * p.s
+    w.put(Inst { x: (x + x2) * 0.5, y: (y + y2) * 0.5, hx: (x2 - x) * 0.5, hy: (y2 - y) * 0.5, r: r * p.s, g: 1.0, color, kind: K_SOLID })
+}
+
+const SUIT: u32 = 0xfff4eeea
+const SHADE: u32 = 0xffc8b8b0
+
+/// The astronaut: nine capsules and a lot of flailing.
+fn World.figure(mut w: World, p: Pose, flail: f32, reach: bool) {
+    let a: f32 = sin(w.clock * 11.0) * 7.0 * flail
+    let b: f32 = cos(w.clock * 9.0) * 6.0 * flail
+    w.part(p, -11.0, -7.0, -11.0, 9.0, 8.0, 0xff3a7cff)
+    w.part(p, -3.0, -14.0, -5.0 + a, -29.0, 6.0, SHADE)
+    w.part(p, 4.0, -14.0, 5.0 - a, -30.0, 6.5, SUIT)
+    w.part(p, -5.0, 6.0, -16.0 - b * 0.4, -5.0 + a, 5.0, SHADE)
+    w.part(p, 0.0, -8.0, 0.0, 6.0, 12.0, SUIT)
+    w.part(p, 0.0, 21.0, 0.0, 21.0, 14.0, SUIT)
+    w.part(p, 5.0, 21.0, 7.0, 21.0, 9.0, 0xff5a2a14)
+    w.part(p, 8.0, 25.0, 9.0, 25.0, 2.6, 0xffffe0a0)
+    if reach { w.part(p, 5.0, 6.0, 8.0, 40.0, 5.0, SUIT) } else { w.part(p, 5.0, 6.0, 17.0 + b * 0.4, -4.0 - a, 5.0, SUIT) }
+}
+
+fn World.hero(mut w: World) {
+    if w.tether != 0 {
+        let e = w.ents[(w.tether - 1).to_u64()]
+        let out: f32 = unit(w.rope_t * 14.0)
+        let color = if w.gold { GOLD } else { CYAN }
+        w.line(w.x, w.y, lerp(w.x, e.x, out), lerp(w.y, e.y, out), 2.2, 18.0, color)
+        // Where letting go would take you.
+        let s = w.speed() + 0.001
+        for i in 1..13u32 {
+            let d = 34.0 + i.to_f32() * 46.0
+            let a: f32 = (if w.gold { 0.95f32 } else { 0.35 }) * (1.0 - i.to_f32() / 14.0)
+            w.dot(w.x + w.vx / s * d, w.y + w.vy / s * d, if w.gold { 4.0 } else { 2.4 }, 14.0, faded(if w.gold { GOLD } else { WHITE }, a))
+        }
+    }
+    if w.safe > 0.0 && w.nova <= 0.0 && sin(w.clock * 40.0) > 0.3 { return }
+    w.dot(w.x, w.y, 4.0, if w.nova > 0.0 { 130.0 } else { 62.0 }, faded(w.heat(), 0.55))
+    let (x, y) = w.eye(w.x, w.y)
+    let ux = if w.tall { -w.uy } else { w.ux }
+    let uy = if w.tall { w.ux } else { w.uy }
+    w.figure(Pose { x, y, ux, uy, s: w.scale * 1.4 }, 1.0, w.tether != 0)
+}
+
+pub fn words(m: u32) -> str {
+    match m {
+        M_PERFECT => "PERFECT!"
+        M_CLOSE => "CLOSE!"
+        M_SMASH => "SMASH!"
+        M_OUCH => "OUCH!"
+        M_NOVA => "NOVA!"
+        M_WHOOSH => "WHOOSH!"
+        M_RIDE => "FREE RIDE!"
+        M_AIR => "AIR!"
+        M_VOID => "GULP."
+        16 => "THE DRIFT"
+        17 => "ROCK GARDEN"
+        18 => "MINEFIELD"
+        19 => "COMET LANE"
+        20 => "HOME STRETCH"
+        32 => "YOUR SHIP IS CONFETTI"
+        33 => "HIT THEM FAST"
+        34 => "RED ONES BITE"
+        35 => "HITCH A RIDE"
+        36 => "THE DOG IS WAITING"
+        _ => ""
+    }
+}
+
+fn World.pop_words(mut w: World) {
+    for i in 0..POPS {
+        let p = w.pops[i]
+        if p.age > 1.0 || p.msg == 0 { continue }
+        let (x, y) = w.eye(p.x, p.y)
+        let size: f32 = 36.0 * (1.0 + 1.2 * sq(unit(1.0 - p.age * 7.0)))
+        let color = if p.msg == M_OUCH || p.msg == M_VOID { RED } else if p.msg == M_SMASH { WHITE } else if p.msg == M_AIR { GREEN } else { GOLD }
+        w.text(words(p.msg), x, y + 30.0 + p.age * 70.0, size, faded(color, 2.0 - p.age * 2.0))
+    }
+}
+
+fn World.bar(mut w: World, x: f32, x2: f32, y: f32, r: f32, g: f32, color: u32) {
+    w.put(Inst { x: (x + x2) * 0.5, y, hx: (x2 - x) * 0.5, hy: 0.0, r, g, color, kind: K_GLOW })
+}
+
+fn World.hud(mut w: World) {
+    let hw = w.uni[0]
+    let top: f32 = w.uni[1] - (if w.tall { 90.0f32 } else { 44.0 })
+    let span: f32 = std.num.min(hw * 0.5, 420.0)
+
+    // The whole road, with you on it and the void behind you.
+    let at = lerp(-span, span, unit(w.x / EARTH_X))
+    let eaten = lerp(-span, span, unit(w.void_x / EARTH_X))
+    w.bar(-span, span, top, 1.5, 6.0, faded(WHITE, 0.3))
+    w.bar(-span, at, top, 2.5, 12.0, w.heat())
+    if eaten > -span { w.bar(-span, eaten, top, 4.0, 12.0, RED) }
+    for i in 1..SECTORS { w.bar(-span + i.to_f32() * span * 0.4, -span + i.to_f32() * span * 0.4, top, 3.5, 5.0, faded(WHITE, 0.6)) }
+    w.put(Inst { x: span + 26.0, y: top, hx: 0.0, hy: 0.0, r: 14.0, g: 12.0, color: WHITE, kind: K_EARTH })
+    w.bar(at, at, top, 6.0, 18.0, WHITE)
+    let left = std.num.max(EARTH_X - w.x, 0.0).to_u32()
+    let _ = w.number(left, 22.0, top - 42.0, 26.0, faded(WHITE, 0.8))
+    w.text("KM", 48.0, top - 42.0, 26.0, faded(WHITE, 0.5))
+
+    for i in 0..3u32 {
+        let x: f32 = -hw + 40.0 + 30.0 * i.to_f32()
+        let on = i < w.hp
+        w.put(Inst { x, y: top - 4.0, hx: 0.0, hy: 11.0, r: 5.0, g: 14.0, color: if on { GREEN } else { faded(RED, 0.35) }, kind: K_GLOW })
+    }
+    w.number(w.score, hw - 30.0, top, 34.0, WHITE)
+    if w.combo > 0 {
+        let size: f32 = 40.0 + 2.0 * std.num.min(w.combo, 14).to_f32() + 40.0 * unit(w.combo_t - 3.7)
+        let y = top - 34.0 - size * 0.62
+        let x = w.number(w.combo + 1, hw - 30.0, y, size, faded(w.heat(), w.combo_t))
+        w.text("X", x - size * 0.42, y - size * 0.1, size * 0.7, faded(w.heat(), w.combo_t))
+    }
+
+    // Nova meter.
+    let y: f32 = -w.uni[1] + (if w.tall { 90.0f32 } else { 42.0 })
+    w.bar(-190.0, 190.0, y, 2.0, 7.0, faded(WHITE, 0.25))
+    if w.meter > 0.01 { w.bar(-190.0, lerp(-190.0, 190.0, unit(w.meter)), y, 5.0, 20.0, if w.nova > 0.0 { hue(w.clock * 14.0) } else { GOLD }) }
+}
+
+fn World.banner(mut w: World) {
+    if w.banner_t > 2.6 || w.banner == 0 { return }
+    let a: f32 = unit(w.banner_t * 5.0) * unit((2.6 - w.banner_t) * 3.0)
+    let y: f32 = w.uni[1] * 0.42
+    if w.banner == M_NOVA {
+        w.text(words(M_NOVA), 0.0, y, 130.0 + 90.0 * unit(1.0 - w.banner_t * 5.0), faded(hue(w.clock * 14.0), a))
+        return
+    }
+    let slide: f32 = 160.0 * sq(1.0 - unit(w.banner_t * 3.0))
+    let n = w.banner - M_SECTOR
+    w.text(words(w.banner), slide, y, if w.tall { 92.0 } else { 104.0 }, faded(CYAN, a))
+    w.text(words(32 + n), -slide, y - 92.0, 36.0, faded(WHITE, a * 0.9))
+}
+
+fn World.shade(mut w: World, color: u32) {
+    w.put(Inst { x: 0.0, y: 0.0, hx: 0.0, hy: 0.0, r: 0.0, g: 0.0, color, kind: K_FILL })
+}
+
+fn World.title(mut w: World) {
+    let hh = w.uni[1]
+    let big: f32 = if w.tall { 150.0 } else { 160.0 }
+    w.shade(0x6a10060a)
+    let bob: f32 = sin(w.clock * 1.7) * 8.0
+    if w.tall {
+        w.text("LONG", 0.0, hh * 0.45 + 200.0 + bob, big, CYAN)
+        w.text("WAY", 0.0, hh * 0.45 + bob, big, PINK)
+        w.text("HOME", 0.0, hh * 0.45 - 200.0 + bob, big, GOLD)
+    } else {
+        w.text("LONG WAY", 0.0, 275.0 + bob, big, CYAN)
+        w.text("HOME", 0.0, 42.0 + bob, big * 1.15, GOLD)
+    }
+    let y: f32 = if w.tall { -hh * 0.3 } else { -150.0 }
+    w.text("HOLD TO SWING", 0.0, y, 44.0, WHITE)
+    w.text("LET GO TO FLY", 0.0, y - 66.0, 44.0, WHITE)
+    w.text("PRESS ANYTHING", 0.0, y - 170.0, 34.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0)))
+    if w.best > 0.0 { w.time(w.best, 0.0, y - 230.0, 30.0, faded(WHITE, 0.6)) }
+}
+
+/// Teach the two halves of the button, each while time stands still.
+fn World.lesson(mut w: World) {
+    let y: f32 = -w.uni[1] * 0.42
+    if w.tutor == 1 && !w.gold && w.rope_t > 0.2 { w.text("KEEP HOLDING", 0.0, y, 60.0, CYAN) }
+    if w.pace > 0.5 { return }
+    let size: f32 = 100.0 + 8.0 * sin(w.clock * 9.0)
+    if w.tutor == 0 {
+        w.text("HOLD", 0.0, y, size, CYAN)
+        w.text("CLICK - TOUCH - ANY KEY", 0.0, y - 90.0, 32.0, WHITE)
+    }
+    if w.tutor == 1 {
+        w.text("LET GO!", 0.0, y, size, GOLD)
+        w.text("GOLD MEANS GO", 0.0, y - 90.0, 32.0, WHITE)
+    }
+}
+
+/// A very good dog.
+fn World.dog(mut w: World, x: f32, y: f32, s: f32) {
+    let fur: u32 = 0xff4a86d8
+    let dark: u32 = 0xff2c5694
+    let hop: f32 = sin(w.clock * 12.0).abs() * 9.0
+    let p = Pose { x, y: y + hop * s, ux: 0.0, uy: 1.0, s }
+    let wag: f32 = sin(w.clock * 26.0) * 9.0
+    w.part(p, 21.0, 4.0, 33.0 + wag * 0.4, 22.0 + wag, 3.6, dark)
+    w.part(p, 15.0, -4.0, 17.0, -18.0, 4.2, dark)
+    w.part(p, -13.0, -4.0, -11.0, -18.0, 4.2, dark)
+    w.part(p, -14.0, 1.0, 18.0, 1.0, 10.5, fur)
+    w.part(p, 19.0, -4.0, 22.0, -18.0, 4.2, fur)
+    w.part(p, -18.0, -4.0, -20.0, -18.0, 4.2, fur)
+    w.part(p, -22.0, 18.0, -22.0, 18.0, 11.0, fur)
+    w.part(p, -30.0, 14.0, -36.0, 14.0, 5.4, 0xffb8d8f4)
+    w.part(p, -40.0, 16.0, -40.0, 16.0, 2.6, 0xff201818)
+    w.part(p, -27.0, 21.0, -27.0, 21.0, 2.0, 0xff201818)
+    w.part(p, -14.0, 24.0, -10.0, 11.0, 4.6, dark)
+}
+
+fn World.homecoming(mut w: World) {
+    let hh = w.uni[1]
+    let y: f32 = -hh * 0.42
+    w.shade(0xb0301808)
+    w.put(Inst { x: 0.0, y: y - 955.0, hx: 0.0, hy: 0.0, r: 900.0, g: 120.0, color: WHITE, kind: K_EARTH })
+    w.figure(Pose { x: -70.0, y: y + 6.0 + sin(w.clock * 8.0).abs() * 10.0, ux: 0.0, uy: 1.0, s: 1.7 }, 0.5, true)
+    w.dog(74.0, y - 20.0, 1.7)
+    for i in 0..5u32 {
+        let t: f32 = w.clock * 0.6 + i.to_f32() * 0.2
+        let k: f32 = t - std.f32.floor(t)
+        let x: f32 = 4.0 + sin(t * 5.0) * 26.0
+        let h: f32 = y + 60.0 + k * 170.0
+        let c = faded(PINK, 1.6 - 1.6 * k)
+        w.put(Inst { x: x - 5.0, y: h, hx: 5.0, hy: -6.0, r: 8.0, g: 1.0, color: c, kind: K_SOLID })
+        w.put(Inst { x: x + 5.0, y: h, hx: 5.0, hy: 6.0, r: 8.0, g: 1.0, color: c, kind: K_SOLID })
+    }
+    let top: f32 = if w.tall { hh * 0.62 } else { 350.0 }
+    let gap: f32 = if w.tall { 80.0 } else { 56.0 }
+    w.text("HOME", 0.0, top, 190.0, GOLD)
+    w.text("THE DOG MISSED YOU", 0.0, top - 150.0, 40.0, WHITE)
+    let y2: f32 = top - 160.0 - gap
+    w.time(w.run_t, 0.0, y2, 64.0, CYAN)
+    if w.best >= w.run_t { w.text("NEW BEST!", 0.0, y2 - gap, 36.0, GOLD) } else if w.best > 0.0 { w.time(w.best, 0.0, y2 - gap, 32.0, faded(WHITE, 0.6)) }
+    w.text("DEATHS", -60.0, y2 - gap * 1.9, 30.0, faded(WHITE, 0.7))
+    w.number(w.deaths, 90.0, y2 - gap * 1.9, 30.0, WHITE)
+    if w.mode_t > 2.0 { w.text("PRESS TO GET LOST AGAIN", 0.0, -hh + 60.0, 32.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0))) }
+}
+
+/// Draw the frame. Order is depth: the first instance is furthest away.
+pub fn World.render(mut w: World, dt: f32, aspect: f32) {
+    w.look(dt, aspect)
+    w.uniforms()
+    w.insts = 0
+    w.put(Inst { x: 0.0, y: 0.0, hx: 0.0, hy: 0.0, r: 0.0, g: 0.0, color: WHITE, kind: K_SKY })
+    w.dust()
+    if w.x > EARTH_X - 4000.0 { w.show(Inst { x: EARTH_AT, y: 0.0, hx: 0.0, hy: 0.0, r: EARTH_R, g: 260.0, color: WHITE, kind: K_EARTH }) }
+    w.walls()
+    w.things()
+    if !w.landed && w.mode != DEAD {
+        w.wake()
+        w.hero()
+    }
+    w.embers()
+    if w.uni[7] > -w.view_l - 260.0 && w.mode != HOME {
+        w.put(Inst { x: 0.0, y: 0.0, hx: 0.0, hy: 0.0, r: 0.0, g: 0.0, color: WHITE, kind: K_VOID })
+    }
+    if w.mode == PLAY || w.mode == DEAD && !w.demo {
+        w.pop_words()
+        w.hud()
+        w.banner()
+        w.lesson()
+    }
+    if w.demo && w.mode != PLAY { w.title() }
+    if w.landed { w.homecoming() }
+    if w.flash > 0.02 { w.shade(faded(w.flash_c, w.flash * 0.45)) }
+}

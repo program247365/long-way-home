@@ -1,0 +1,8 @@
+/// Long Way Home: a one-button space game. Freestanding wasm, no imports, no heap.
+Package {
+    name: "long-way-home"
+    version: "0.1.0"
+    src: "game"
+    caps: []
+    ffi: Ffi { symbols: ["g_*", "a_*"] }
+}

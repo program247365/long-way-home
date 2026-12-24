@@ -1,0 +1,57 @@
+/// Small maths. `std` has correctly rounded sines, but they cost kilobytes; a game
+/// needs smooth ones that cost bytes.
+namespace game
+
+pub fn sq(x: f32) -> f32 { x * x }
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn unit(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn hypot(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+/// Sine from two parabolas, within 0.0011 of the real one.
+pub fn sin(x: f32) -> f32 {
+    let t: f32 = x * 0.15915494 + 0.5
+    let p: f32 = t - std.f32.floor(t) - 0.5
+    let y: f32 = p * (8.0 - 16.0 * p.abs())
+    y * (0.775 + 0.225 * y.abs())
+}
+
+pub fn cos(x: f32) -> f32 { sin(x + 1.5707964) }
+
+/// How much of the way to go this step for a decay of `rate` per second, at any frame rate.
+pub fn ease(rate: f32, dt: f32) -> f32 { 1.0 - 1.0 / (1.0 + rate * dt) }
+
+/// Mixes two words into one that looks random. Levels come from this, not from state,
+/// so a chunk is the same whenever it is built.
+@overflow(wrap)
+pub fn hash(a: u32, b: u32) -> u32 {
+    let h: u32 = a * 0x9E3779B1 ^ (b + 0x7F4A7C15) * 0x85EBCA77
+    h ^= h >> 15
+    h *= 0xC2B2AE3D
+    h ^ (h >> 13)
+}
+
+/// The top 24 bits as a float in `[0, 1)`.
+pub fn frac(h: u32) -> f32 { (h >> 8).to_f32() * 0.000000059604645 }
+
+/// Next random float in `[0, 1)`, for effects only.
+@overflow(wrap)
+pub fn World.rand(mut w: World) -> f32 {
+    let s: u32 = w.rng | 1
+    s ^= s << 13
+    s ^= s >> 17
+    s ^= s << 5
+    w.rng = s
+    frac(s)
+}
+
+/// Random float in `[-1, 1)`.
+pub fn World.jit(mut w: World) -> f32 { w.rand() * 2.0 - 1.0 }

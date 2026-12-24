@@ -1,0 +1,282 @@
+/// The band. A second copy of this module runs on the audio thread and makes every
+/// sound from arithmetic: no samples, no files, no allocation.
+namespace game
+
+const ECHO: u64 = 65536
+const VOICES: u64 = 12
+
+/// One sound effect: a tone sliding from `f` by `df` each sample, mixed with noise.
+@derive(Copy)
+@repr(C)
+pub struct Voice {
+    f: f32
+    df: f32
+    amp: f32
+    /// Fraction of loudness lost each sample.
+    fall: f32
+    noise: f32
+    ph: f32
+    /// Samples to wait before it starts.
+    wait: i32
+    /// 0 for a sine, 1 for a square.
+    edge: f32
+}
+
+@repr(C)
+pub struct Synth {
+    // The page sets these three.
+    rate: f32
+    energy: f32
+    note: u32
+
+    rng: u32
+    /// Sixteenth notes since the start, and samples into this one.
+    step: u32
+    at: f32
+    heat: f32
+    kick: f32
+    kick_ph: f32
+    snare: f32
+    hat: f32
+    bass: f32
+    bass_ph: f32
+    bass_lp: f32
+    arp: f32
+    arp_ph: f32
+    arp_f: f32
+    lead: f32
+    lead_ph: f32
+    lead_f: f32
+    pad_ph: [f32; 6]
+    pad_f: [f32; 3]
+    pad_lp: f32
+    hiss: f32
+    rumble: f32
+    pos: u32
+    next: u32
+    voices: [Voice; 12]
+    echo: [f32; 65536]
+    left: [f32; 128]
+    right: [f32; 128]
+}
+
+const BPM: f32 = 138.0
+
+/// Semitones above A: four chords, a bar each. The last one always wants to go home.
+const CHORDS: [[i32; 3]; 4] = [[0, 3, 7], [-4, 0, 3], [3, 7, 10], [-2, 2, 5]]
+const ARP: [u8; 16] = [0, 1, 2, 3, 4, 3, 2, 1, 0, 2, 1, 3, 5, 4, 3, 2]
+/// The tune, in eighths over the same four bars. 99 rests.
+const TUNE: [i32; 32] = [
+    12, 99, 99, 7, 12, 99, 15, 14
+    12, 99, 99, 8, 12, 99, 15, 17
+    19, 99, 99, 15, 19, 99, 22, 19
+    17, 99, 99, 14, 17, 99, 14, 10
+]
+const RATIO: [f32; 12] = [1.0, 1.0594631, 1.1224620, 1.1892071, 1.2599210, 1.3348399, 1.4142135, 1.4983071, 1.5874010, 1.6817929, 1.7817974, 1.8877486]
+/// Star pickups climb a minor pentatonic scale, so any run of them is a melody.
+const CLIMB: [i32; 16] = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24, 27, 29, 31, 34, 36]
+
+/// The frequency `n` semitones above A3.
+pub fn pitch(n: i32) -> f32 {
+    let f: f32 = 220.0
+    let k = n
+    while k < 0 {
+        k += 12
+        f *= 0.5
+    }
+    while k >= 12 {
+        k -= 12
+        f *= 2.0
+    }
+    f * RATIO[k.to_u64()]
+}
+
+@overflow(wrap)
+fn Synth.noise(mut s: Synth) -> f32 {
+    let r: u32 = s.rng | 1
+    r ^= r << 13
+    r ^= r >> 17
+    r ^= r << 5
+    s.rng = r
+    frac(r) * 2.0 - 1.0
+}
+
+fn turn(ph: f32, f: f32, rate: f32) -> f32 {
+    let p: f32 = ph + f / rate
+    p - std.f32.floor(p)
+}
+
+fn saw(ph: f32) -> f32 { ph * 2.0 - 1.0 }
+fn wave(ph: f32) -> f32 { sin(ph * 6.2831855) }
+
+/// Queue an effect: slide `from` to `to` hertz over `secs`, starting after `wait`.
+fn Synth.fx(mut s: Synth, from: f32, to: f32, secs: f32, amp: f32, noise: f32, edge: f32, wait: f32) {
+    let i = (s.next % 12).to_u64()
+    s.next = (s.next + 1) % 12
+    let n = secs * s.rate
+    s.voices[i] = Voice { f: from, df: (to - from) / n, amp, fall: 4.5 / n, noise, ph: 0.0, wait: (wait * s.rate).to_i32(), edge }
+}
+
+/// Turn the game's event bits into voices.
+pub fn Synth.cue(mut s: Synth, bits: u32) {
+    if bits & S_GRAB != 0 { s.fx(330.0, 880.0, 0.09, 0.16, 0.0, 1.0, 0.0) }
+    if bits & S_FLING != 0 { s.fx(700.0, 260.0, 0.16, 0.16, 0.75, 0.0, 0.0) }
+    if bits & S_PERFECT != 0 {
+        s.fx(pitch(19), pitch(19), 0.22, 0.2, 0.0, 0.2, 0.0)
+        s.fx(pitch(24), pitch(24), 0.4, 0.22, 0.0, 0.2, 0.07)
+        s.fx(900.0, 200.0, 0.3, 0.12, 0.9, 0.0, 0.0)
+    }
+    if bits & S_STAR != 0 {
+        let n = CLIMB[(s.note & 15).to_u64()] + 12
+        s.fx(pitch(n), pitch(n), 0.2, 0.14, 0.0, 0.1, 0.0)
+    }
+    if bits & S_SMASH != 0 {
+        s.fx(210.0, 38.0, 0.3, 0.5, 0.35, 0.0, 0.0)
+        s.fx(1800.0, 300.0, 0.18, 0.26, 1.0, 0.0, 0.0)
+    }
+    if bits & S_HURT != 0 {
+        s.fx(520.0, 70.0, 0.42, 0.34, 0.2, 1.0, 0.0)
+        s.fx(120.0, 34.0, 0.4, 0.5, 0.1, 0.0, 0.0)
+    }
+    if bits & S_NOVA != 0 {
+        for i in 0..6u32 {
+            let n = CLIMB[(i * 2).to_u64()]
+            s.fx(pitch(n + 12), pitch(n + 12), 0.5, 0.17, 0.0, 0.35, 0.05 * i.to_f32())
+        }
+        s.fx(80.0, 30.0, 0.9, 0.6, 0.25, 0.0, 0.0)
+    }
+    if bits & S_DEATH != 0 {
+        s.fx(300.0, 24.0, 1.1, 0.5, 0.3, 0.3, 0.0)
+        s.fx(2000.0, 100.0, 0.7, 0.3, 1.0, 0.0, 0.0)
+    }
+    if bits & S_GATE != 0 {
+        s.fx(pitch(0), pitch(24), 0.32, 0.2, 0.1, 0.2, 0.0)
+        s.fx(pitch(7), pitch(31), 0.32, 0.16, 0.1, 0.2, 0.03)
+    }
+    if bits & S_SECTOR != 0 {
+        let tune: [i32; 4] = [12, 15, 19, 24]
+        for i in 0..4u32 {
+            let n = tune[i.to_u64()]
+            s.fx(pitch(n), pitch(n), 0.6, 0.2, 0.0, 0.3, 0.09 * i.to_f32())
+        }
+    }
+    if bits & S_BOUNCE != 0 { s.fx(150.0, 430.0, 0.13, 0.34, 0.0, 0.0, 0.0) }
+}
+
+/// Start whatever plays on this sixteenth. The better you fly, the more of the band joins.
+fn Synth.tick(mut s: Synth) {
+    let beat = s.step % 16
+    let bar = (s.step / 16 % 4).to_u64()
+    let chord = CHORDS[bar]
+    s.heat = lerp(s.heat, s.energy, 0.12)
+    let e = s.heat
+    if beat == 0 {
+        for i in 0..3u64 { s.pad_f[i] = pitch(chord[i]) }
+    }
+    if e > 0.35 && beat % 4 == 0 {
+        s.kick = 1.0
+        s.kick_ph = 0.0
+    }
+    if e > 0.45 && beat % 8 == 4 { s.snare = 1.0 }
+    if e > 0.4 { s.hat = if beat % 4 == 2 { 1.0 } else if e > 0.6 { 0.45 } else { s.hat } }
+    if e > 0.3 && beat % 4 != 0 { s.bass = 1.0 }
+    let k = ARP[beat.to_u64()].to_i32()
+    let oct: i32 = if e > 0.95 { 24 } else { 12 }
+    s.arp_f = pitch(chord[(k % 3).to_u64()] + 12 * (k / 3) + oct)
+    s.arp = 1.0
+    if e > 0.55 && beat % 2 == 0 {
+        let n = TUNE[bar * 8 + (beat / 2).to_u64()]
+        if n != 99 {
+            s.lead_f = pitch(n)
+            s.lead = 1.0
+        }
+    }
+    s.step += 1
+    if s.step == 64 { s.step = 0 }
+}
+
+/// Fill one 128-frame block.
+pub fn Synth.fill(mut s: Synth) {
+    let rate = s.rate
+    let sixteenth: f32 = rate * 15.0 / BPM
+    let ms: f32 = 1000.0 / rate
+    // Echo a dotted eighth later, across the stereo field.
+    let delay = (sixteenth * 3.0).to_u32()
+    for i in 0..128u64 {
+        s.at += 1.0
+        if s.at >= sixteenth {
+            s.at -= sixteenth
+            s.tick()
+        }
+        let e = s.heat
+        let white = s.noise()
+
+        s.kick -= s.kick * ms * 0.011
+        s.kick_ph = turn(s.kick_ph, 42.0 + 190.0 * s.kick * s.kick * s.kick * s.kick, rate)
+        let kick = wave(s.kick_ph) * s.kick
+        // Everything ducks under the kick, so the mix breathes.
+        let duck: f32 = 1.0 - 0.62 * s.kick * s.kick
+
+        s.snare -= s.snare * ms * 0.017
+        s.hat -= s.hat * ms * 0.045
+        s.hiss += (white - s.hiss) * 0.5
+        let sharp = white - s.hiss
+
+        s.bass -= s.bass * ms * 0.007
+        s.bass_ph = turn(s.bass_ph, s.pad_f[0] * 0.25, rate)
+        s.bass_lp += (saw(s.bass_ph) - s.bass_lp) * (0.04 + 0.22 * s.bass * e)
+        let bass = s.bass_lp * (0.08 + 0.92 * s.bass)
+
+        s.arp -= s.arp * ms * 0.014
+        s.arp_ph = turn(s.arp_ph, s.arp_f, rate)
+        let arp = (if s.arp_ph < 0.3 { 1.0f32 } else { -0.43 }) * s.arp
+
+        s.lead -= s.lead * ms * 0.0032
+        s.lead_ph = turn(s.lead_ph, s.lead_f * (1.0 + 0.004 * sin(s.at * 0.0012)), rate)
+        let lead = (saw(s.lead_ph) * 0.4 + wave(s.lead_ph) * 0.8) * s.lead
+
+        let pad: f32 = 0.0
+        for k in 0..6u64 {
+            let detune: f32 = if k < 3 { 1.003 } else { 0.997 }
+            s.pad_ph[k] = turn(s.pad_ph[k], s.pad_f[k % 3] * detune, rate)
+            pad += saw(s.pad_ph[k])
+        }
+        s.pad_lp += (pad - s.pad_lp) * (0.025 + 0.13 * e)
+
+        let fx: f32 = 0.0
+        for v in mut s.voices {
+            if v.wait > 0 {
+                v.wait -= 1
+                continue
+            }
+            if v.amp < 0.0005 { continue }
+            v.ph = turn(v.ph, v.f, rate)
+            v.f = std.num.max(v.f + v.df, 20.0)
+            v.amp -= v.amp * v.fall
+            let tone = wave(v.ph)
+            let hard: f32 = if v.ph < 0.5 { 0.7 } else { -0.7 }
+            fx += (lerp(lerp(tone, hard, v.edge), white, v.noise)) * v.amp
+        }
+
+        let dry = kick * 0.52 + s.snare * white * 0.3 + s.hat * sharp * 0.24
+            + (bass * 0.42 + s.pad_lp * 0.07) * duck
+        let wet = (arp * (0.13 + 0.06 * e) + lead * 0.26 * unit(e * 4.0 - 2.0)) * duck + fx * 0.85
+
+        let l = (s.pos * 2 % 65536).to_u64()
+        let back = ((s.pos + 32768 - delay) * 2 % 65536).to_u64()
+        let el = s.echo[back]
+        let er = s.echo[back + 1]
+        s.echo[l] = wet * 0.5 + er * 0.42
+        s.echo[l + 1] = el * 0.7
+        s.pos = (s.pos + 1) % 32768
+
+        // Small speakers cannot play what is under 30 Hz, so do not spend loudness on it.
+        let both = dry + wet
+        s.rumble += (both - s.rumble) * 0.004
+        let a = both - s.rumble + el * 0.5
+        let b = both - s.rumble + er * 0.62
+        // A soft knee instead of a hard clip.
+        s.left[i] = a / (1.0 + a.abs() * 0.55)
+        s.right[i] = b / (1.0 + b.abs() * 0.55)
+    }
+}

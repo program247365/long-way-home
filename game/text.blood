@@ -1,0 +1,96 @@
+/// A neon stroke font. Each glyph is a pen path over a 3 by 5 grid of points,
+///
+///     a b c
+///     d e f
+///     g h i
+///     j k l
+///     m n o
+///
+/// with a space to lift the pen: 41 characters in under 300 bytes, sharp at any size.
+namespace game
+
+const GLYPHS: str = "mdbfo gi|mabfhlnm gh|cbdjno|mabflnm|camo gh|cam gh|cbdjnoih|am co gi|ac bn mo|clnj|am cgo|amo|maeco|maoc|bdjnlfb|mabfhg|bdjnlfb ko|mabfhg ho|cbdhlnm|ac bn|ajnlc|anc|amkoc|ao cm|ahc hn|acmo|bdjnlfb|dbn mo|dbfmo|achlnm|cgi co|caghlnm|bdjnlhg|acn|bdhlnjhfb|nlfbdhf|nn|bh nn|gi|ee kk|be|cm"
+
+/// Where a character sits in `GLYPHS`: letters, digits, then `. ! - : ' /`.
+fn slot(c: u8) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= '0' && c <= '9' { return 26 + (c - '0').to_u32() }
+    match c {
+        '.' => 36
+        '!' => 37
+        '-' => 38
+        ':' => 39
+        '\'' => 40
+        '/' => 41
+        _ => 99
+    }
+}
+
+/// Draw one character with its left edge at `x` and its middle at `y`.
+pub fn World.glyph(mut w: World, c: u8, x: f32, y: f32, size: f32, color: u32) {
+    let want = slot(c)
+    let g: [u8] = GLYPHS
+    let at: u64 = 0
+    while want > 0 && at < g.len() {
+        if g[at] == '|' { want -= 1 }
+        at += 1
+    }
+    let pen = false
+    let lx: f32 = 0.0
+    let ly: f32 = 0.0
+    while at < g.len() && g[at] != '|' {
+        let p = g[at]
+        at += 1
+        if p == ' ' {
+            pen = false
+            continue
+        }
+        let n = p - 'a'
+        let px: f32 = x + (n % 3).to_f32() * size * 0.25
+        let py: f32 = y + (2.0 - (n / 3).to_f32()) * size * 0.25
+        if pen {
+            w.put(Inst {
+                x: (px + lx) * 0.5, y: (py + ly) * 0.5, hx: (px - lx) * 0.5, hy: (py - ly) * 0.5
+                r: size * 0.045, g: size * 0.24, color, kind: K_GLOW
+            })
+        }
+        pen = true
+        lx = px
+        ly = py
+    }
+}
+
+const ADVANCE: f32 = 0.74
+
+/// Draw a line of text centred on `x`.
+pub fn World.text(mut w: World, s: [u8], x: f32, y: f32, size: f32, color: u32) {
+    let left: f32 = x - (s.len().to_f32() * ADVANCE - 0.24) * size * 0.5
+    for i in 0..s.len() { w.glyph(s[i], left + i.to_f32() * ADVANCE * size, y, size, color) }
+}
+
+/// Draw a whole number whose last digit ends at `x`. Answers where it starts.
+pub fn World.number(mut w: World, n: u32, x: f32, y: f32, size: f32, color: u32) -> f32 {
+    let left: f32 = x
+    let rest = n
+    loop {
+        left -= ADVANCE * size
+        w.glyph('0' + (rest % 10).to_u8(), left, y, size, color)
+        rest /= 10
+        if rest == 0 { break }
+    }
+    left
+}
+
+/// Draw seconds as `m:ss.t`, centred on `x`.
+pub fn World.time(mut w: World, t: f32, x: f32, y: f32, size: f32, color: u32) {
+    let tenths = (t * 10.0).to_u32()
+    let secs = tenths / 10
+    let step: f32 = ADVANCE * size
+    let at: f32 = x - step * 3.0
+    let digits: [u32; 6] = [secs / 60, 90, secs % 60 / 10, secs % 10, 91, tenths % 10]
+    for d in digits {
+        let c: u8 = if d == 90 { ':' } else if d == 91 { '.' } else { '0' + (d % 10).to_u8() }
+        w.glyph(c, at, y, size, color)
+        at += step
+    }
+}

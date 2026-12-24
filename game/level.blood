@@ -1,0 +1,101 @@
+/// The road home, built one chunk ahead of the camera and forgotten behind it.
+namespace game
+
+/// Put an entity in the first free slot. A full table drops it.
+pub fn World.spawn(mut w: World, e: Ent) {
+    for i in 0..ENTS {
+        if w.ents[i].kind == NONE {
+            w.ents[i] = e
+            return
+        }
+    }
+}
+
+/// The height of chunk `c`'s anchor. Anchors zigzag, so swings alternate direction;
+/// one in five breaks the pattern to keep hands honest.
+pub fn anchor_y(seed: u32, c: u32) -> f32 {
+    let h = hash(seed, c)
+    let up = (c & 1) == 0
+    let flip = h % 5 == 0 && c % PER_SECTOR > 3
+    let size: f32 = if c % PER_SECTOR == 0 { 230.0 } else { 90.0 + 220.0 * frac(h) }
+    if up != flip { size } else { -size }
+}
+
+pub fn is_anchor(kind: u32) -> bool { kind >= PLANET && kind <= COMET }
+
+pub fn World.build_chunk(mut w: World, c: u32) {
+    let sector = c / PER_SECTOR
+    let k = c % PER_SECTOR
+    let level = sector + w.lap
+    let x: f32 = c.to_f32() * CHUNK + 420.0
+    let y = anchor_y(w.seed, c)
+    let next_y = anchor_y(w.seed, c + 1)
+    let h = hash(w.seed ^ 0x5bd1e995, c)
+    let blank = Ent { kind: NONE, seed: h, x, y, vx: 0.0, vy: 0.0, r: 0.0, t: 0.0 }
+
+    let r: f32 = 44.0 + 40.0 * frac(h)
+    let moves = level >= 2 && k > 2 && h % 3 == 0
+    w.spawn(if moves { Ent { kind: MOON, r: 38.0, ..blank } } else { Ent { kind: PLANET, r, ..blank } })
+
+    // Stars mark a good line: around the anchor, or across to the next one.
+    let side: f32 = if y > 0.0 { -1.0 } else { 1.0 }
+    if (h >> 4) % 3 == 0 {
+        for i in 0..7u32 {
+            let a: f32 = side * (0.5 + 0.36 * i.to_f32())
+            let d = r + 118.0
+            w.spawn(Ent { kind: STAR, x: x - cos(a) * d, y: y + sin(a) * d, r: 13.0, ..blank })
+        }
+    } else {
+        for i in 0..6u32 {
+            let t: f32 = i.to_f32() / 5.0
+            let bow: f32 = sin(t * 3.14159) * 60.0 * side
+            w.spawn(Ent { kind: STAR, x: x + 130.0 + 270.0 * t, y: lerp(y * 0.4, next_y * 0.4, t) + bow, r: 13.0, ..blank })
+        }
+    }
+    if k < 2 { return }
+
+    // Hazards sit between anchors, never on one.
+    let mid: f32 = x + CHUNK * 0.5
+    let lane: f32 = (y + next_y) * 0.5
+    if level >= 1 {
+        let n: u32 = if sector == 1 { 3 } else { 1 + (h >> 7) % 2 }
+        for i in 0..n {
+            let q = hash(h, i)
+            let at: f32 = mid + (frac(q) - 0.5) * 230.0
+            let up: f32 = (frac(hash(q, 1)) - 0.5) * 950.0
+            w.spawn(Ent { kind: ROCK, seed: q, x: at, y: up, vx: -20.0 * frac(q), vy: (frac(q) - 0.5) * 60.0, r: 24.0 + 26.0 * frac(hash(q, 2)), ..blank })
+        }
+    }
+    if level >= 2 && (sector == 2 || (h >> 9) % 2 == 0) {
+        let n: u32 = if sector == 2 || level > 4 { 2 } else { 1 }
+        for i in 0..n {
+            let q = hash(h, i + 9)
+            // Above the lane, then below it: there is always a way through the middle.
+            let off: f32 = 190.0 + 190.0 * frac(q)
+            let up: f32 = if ((q >> 3) + i) % 2 == 0 { lane + off } else { lane - off }
+            w.spawn(Ent { kind: MINE, seed: q, x: mid + (frac(hash(q, 3)) - 0.5) * 160.0, y: clamp(up, -560.0, 560.0), r: 24.0, ..blank })
+        }
+    }
+    if k % 6 == 4 { w.spawn(Ent { kind: GATE, x: mid, y: lane, r: 105.0, ..blank }) }
+    if level >= 1 && k % 9 == 7 { w.spawn(Ent { kind: HEART, x: mid + 90.0, y: -lane, r: 20.0, ..blank }) }
+    if sector >= 3 && k % 5 == 3 {
+        w.spawn(Ent { kind: COMET, x: x + 200.0, y: -y * 0.9, vx: 760.0, r: 30.0, ..blank })
+    }
+}
+
+/// Build what is about to come into view and drop what the void has eaten.
+pub fn World.stream(mut w: World) {
+    while w.chunk < SECTORS * PER_SECTOR && w.chunk.to_f32() * CHUNK < w.x + 2600.0 {
+        let c = w.chunk
+        w.build_chunk(c)
+        w.chunk += 1
+    }
+    let edge = std.num.max(w.void_x - 200.0, w.x - 2600.0)
+    for i in 0..ENTS {
+        let e = w.ents[i]
+        if e.kind != NONE && (e.x < edge || e.x > w.x + 5200.0) {
+            w.ents[i].kind = NONE
+            if w.tether.to_u64() == i + 1 { w.tether = 0 }
+        }
+    }
+}

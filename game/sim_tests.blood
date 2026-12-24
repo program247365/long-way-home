@@ -1,0 +1,53 @@
+namespace game
+
+priv fn blank() -> World {
+    World {
+        insts: 0, sound: 0, note: 0, energy: 0.0, best: 0.0, warp: 0, uni: [0.0; 16]
+        mode: 0, clock: 0.0, mode_t: 0.0, run_t: 0.0, seed: 0, rng: 9, lap: 0, deaths: 0, score: 0
+        sector: 0, chunk: 0, tutor: 3, held: false, pull: false, landed: false, gold: false, demo: false
+        x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, hp: 3, safe: 0.0, nova: 0.0, meter: 0.0
+        combo: 0, combo_t: 0.0, chain: 0, chain_t: 0.0, ux: 0.0, uy: 1.0
+        tether: 0, aim: 0, rope: 0.0, rope_t: 0.0, free_t: 0.0, void_x: 0.0
+        pace: 1.0, stop: 0.0, shake: 0.0, flash: 0.0, flash_c: 0, banner: 0, banner_t: 0.0
+        cx: 0.0, cy: 0.0, scale: 1.0, view_l: 900.0, tall: false, jx: 0.0, jy: 0.0, tint: [0.0; 3]
+        ents: [Ent { kind: 0, seed: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, r: 0.0, t: 0.0 }; 256]
+        pops: [Pop { x: 0.0, y: 0.0, age: 9.0, msg: 0 }; 8], pop_at: 0
+        trail_x: [0.0; 40], trail_y: [0.0; 40], trail_t: 0.0
+        part_at: 0, px: [0.0; 1024], py: [0.0; 1024], pvx: [0.0; 1024], pvy: [0.0; 1024]
+        life: [0.0; 1024], fade: [0.0; 1024], pcol: [0; 1024]
+        out: [Inst { x: 0.0, y: 0.0, hx: 0.0, hy: 0.0, r: 0.0, g: 0.0, color: 0, kind: 0 }; 4096]
+    }
+}
+
+/// Play one trip with the bot at 60 frames a second. Answers seconds taken, deaths, and arrival.
+priv fn trip(lap: u32) -> (f32, u32, bool) {
+    let w = blank()
+    w.lap = lap
+    w.begin(PLAY)
+    w.tutor = 3
+    let frames: u32 = 0
+    while w.mode != HOME && frames < 60 * 900 {
+        let hold = w.bot()
+        w.advance(0.0166667, hold)
+        frames += 1
+    }
+    (w.run_t, w.deaths, w.mode == HOME)
+}
+
+test "the bot gets home for four laps" {
+    for lap in 0..4u32 {
+        let (time, deaths, home) = trip(lap)
+        dbg("lap $lap: ${time.to_u32()}s, $deaths deaths, home $home")
+        assert home && deaths < 30 && time < 300.0
+    }
+}
+
+/// Stars kept across deaths do buy a drifter the odd nova: mercy, not a strategy.
+test "drifting does not get you home" {
+    let w = blank()
+    w.begin(PLAY)
+    w.tutor = 3
+    for _ in 0..60 * 120u32 { w.advance(0.0166667, false) }
+    dbg("idle: ${w.deaths} deaths, sector ${w.sector}")
+    assert w.mode != HOME && w.deaths > 3
+}

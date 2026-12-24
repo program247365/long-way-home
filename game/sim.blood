@@ -1,0 +1,608 @@
+/// The rules. One button: hold to swing on the nearest anchor, let go to fly.
+namespace game
+
+/// Drifting settles here, slower than the void: speed is earned by swinging.
+const CRUISE: f32 = 340.0
+const TOP: f32 = 1420.0
+const NOVA_SPEED: f32 = 1750.0
+const NOVA_TIME: f32 = 4.5
+/// The closest a tether pulls you to an anchor's surface.
+const HUG: f32 = 36.0
+
+pub fn World.speed(w: World) -> f32 { hypot(w.vx, w.vy) }
+
+/// Keep the heading, change the speed.
+fn World.set_speed(mut w: World, to: f32) {
+    let k = to / (w.speed() + 0.001)
+    w.vx *= k
+    w.vy *= k
+}
+
+pub fn World.burst(mut w: World, x: f32, y: f32, n: u32, speed: f32, color: u32) {
+    for _ in 0..n {
+        let i = (w.part_at % 1024).to_u64()
+        w.part_at = (w.part_at + 1) % 1024
+        let a: f32 = w.rand() * 6.2831855
+        let s: f32 = speed * (0.15 + 0.85 * w.rand())
+        w.px[i] = x
+        w.py[i] = y
+        w.pvx[i] = cos(a) * s + w.vx * 0.25
+        w.pvy[i] = sin(a) * s + w.vy * 0.25
+        w.life[i] = 1.0
+        w.fade[i] = 1.0 + 1.6 * w.rand()
+        w.pcol[i] = color
+    }
+}
+
+pub fn World.pop(mut w: World, x: f32, y: f32, msg: u32) {
+    let i = (w.pop_at % 8).to_u64()
+    w.pop_at = (w.pop_at + 1) % 8
+    w.pops[i] = Pop { x, y, age: 0.0, msg }
+}
+
+fn World.kick(mut w: World, shake: f32, stop: f32) {
+    w.shake = std.num.max(w.shake, shake)
+    w.stop = std.num.max(w.stop, stop)
+}
+
+fn World.boost_combo(mut w: World, points: u32) {
+    w.combo = std.num.min(w.combo + 1, 99)
+    w.combo_t = 4.0
+    w.add_score(points)
+}
+
+fn World.add_score(mut w: World, points: u32) { w.score += points * (1 + w.combo) }
+
+/// Put the astronaut at the start of a sector with an empty sky.
+fn World.place(mut w: World, sector: u32) {
+    w.sector = sector
+    w.chunk = sector * PER_SECTOR
+    w.x = sector.to_f32() * SECTOR_LEN
+    w.y = 0.0
+    w.vx = 640.0
+    w.vy = 0.0
+    w.void_x = w.x - 1500.0
+    w.hp = 3
+    w.safe = 1.0
+    w.nova = 0.0
+    w.combo = 0
+    w.tether = 0
+    w.aim = 0
+    w.free_t = 0.0
+    w.ux = 0.0
+    w.uy = 1.0
+    w.landed = false
+    w.pull = false
+    for i in 0..ENTS { w.ents[i].kind = NONE }
+    for i in 0..TRAIL {
+        w.trail_x[i] = w.x
+        w.trail_y[i] = w.y
+    }
+    w.banner = M_SECTOR + sector
+    w.banner_t = 0.0
+    w.stream()
+}
+
+fn World.enter(mut w: World, mode: u32) {
+    w.mode = mode
+    w.mode_t = 0.0
+}
+
+/// Start a trip. Each lap past the first reaches home by a different, meaner road.
+pub fn World.begin(mut w: World, mode: u32) {
+    w.enter(mode)
+    w.demo = mode == TITLE
+    w.seed = 7 + w.lap * 101
+    w.run_t = 0.0
+    w.deaths = 0
+    w.score = 0
+    w.meter = 0.0
+    w.tutor = if mode == PLAY && w.lap == 0 && w.warp == 0 { 0 } else { 3 }
+    w.place(std.num.min(w.warp, SECTORS - 1))
+    w.cx = w.x + 300.0
+    w.cy = 0.0
+    if mode == PLAY {
+        // The ship did not make it.
+        w.burst(w.x - 60.0, 0.0, 160, 900.0, GOLD)
+        w.burst(w.x - 60.0, 0.0, 120, 600.0, RED)
+        w.sound |= S_DEATH
+        w.shake = 1.4
+        w.flash = 1.0
+        w.flash_c = WHITE
+    }
+}
+
+/// The anchor a press would grab: near, and preferably ahead.
+fn World.pick(w: World) -> u32 {
+    let best: f32 = 1.0e9
+    let found: u32 = 0
+    for i in 0..ENTS {
+        let e = w.ents[i]
+        if !is_anchor(e.kind) || hypot(e.x - w.x, e.y - w.y) - e.r > REACH { continue }
+        let d = hypot(e.x - w.x - w.vx * 0.16, e.y - w.y - w.vy * 0.16)
+        if e.x < w.x - 90.0 { d += 330.0 }
+        if d < best {
+            best = d
+            found = i.to_u32() + 1
+        }
+    }
+    found
+}
+
+/// Whether letting go now sends you past the next anchor, close enough to catch it.
+pub fn World.lined_up(w: World) -> bool {
+    if w.tether == 0 || w.vx < 0.0 { return false }
+    let from = w.ents[(w.tether - 1).to_u64()]
+    let near: f32 = 1.0e9
+    let hit = false
+    let s = w.speed() + 0.001
+    for i in 0..ENTS {
+        let e = w.ents[i]
+        let dx = e.x - w.x
+        if !is_anchor(e.kind) || e.x < from.x + 120.0 || dx < 60.0 || dx > near { continue }
+        near = dx
+        let along = (dx * w.vx + (e.y - w.y) * w.vy) / s
+        let miss = ((dx * w.vy - (e.y - w.y) * w.vx) / s).abs()
+        hit = along > 0.0 && miss < e.r + 165.0
+    }
+    hit
+}
+
+fn World.grab(mut w: World) {
+    let e = w.ents[(w.aim - 1).to_u64()]
+    w.tether = w.aim
+    w.rope = hypot(w.x - e.x, w.y - e.y)
+    w.rope_t = 0.0
+    w.ents[(w.aim - 1).to_u64()].t = 1.0
+    w.sound |= S_GRAB
+    if e.kind == COMET {
+        w.pop(e.x, e.y + 60.0, M_RIDE)
+        w.boost_combo(100)
+    }
+    if w.tutor == 0 { w.tutor = 1 }
+}
+
+fn World.fling(mut w: World) {
+    let good = w.lined_up()
+    w.tether = 0
+    w.free_t = 0.0
+    if w.tutor == 1 { w.tutor = 2 }
+    if good && w.rope_t > 0.1 {
+        w.set_speed(std.num.min(w.speed() + 170.0, TOP))
+        w.sound |= S_PERFECT
+        w.pop(w.x, w.y + 50.0, M_PERFECT)
+        w.boost_combo(50)
+        w.burst(w.x, w.y, 18, 420.0, GOLD)
+        w.meter += 0.03
+        w.scale *= 1.06
+    } else {
+        w.sound |= S_FLING
+        w.burst(w.x, w.y, 7, 260.0, CYAN)
+    }
+}
+
+/// Circle the anchor. The rope only ever shortens, so catching it never jerks:
+/// speed is kept and its direction bends to the tangent. Works in the anchor's own
+/// frame, which is what lets a comet tow you.
+fn World.swing(mut w: World, h: f32) {
+    let e = w.ents[(w.tether - 1).to_u64()]
+    let dx = w.x - e.x
+    let dy = w.y - e.y
+    let d = hypot(dx, dy) + 0.001
+    let nx = dx / d
+    let ny = dy / d
+    let rx = w.vx - e.vx
+    let ry = w.vy - e.vy
+    let hug = e.r + HUG
+    w.rope_t += h
+    w.rope = std.num.max(std.num.min(w.rope, d) - 46.0 * h, hug)
+    let out = rx * nx + ry * ny
+    if (d >= w.rope && out > 0.0) || (d <= hug && out < 0.0) {
+        let turn = ry * nx - rx * ny
+        // Head on, go round the side that leads home.
+        let way: f32 = if turn.abs() > 30.0 { turn } else { -ny }
+        let s: f32 = if way < 0.0 { -1.0 } else { 1.0 }
+        let push: f32 = if hypot(rx, ry) < 1180.0 { 520.0 * h } else { 0.0 }
+        let sp = hypot(rx, ry) + push
+        w.vx = e.vx - ny * s * sp
+        w.vy = e.vy + nx * s * sp
+    }
+    let at = clamp(d, hug, w.rope)
+    let k = if d > w.rope { ease(26.0, h) } else { 1.0f32 }
+    let to = lerp(d, at, k)
+    w.x = e.x + nx * to
+    w.y = e.y + ny * to
+}
+
+/// Drift. Home pulls gently, and speed settles towards a cruise.
+fn World.coast(mut w: World, h: f32) {
+    w.free_t += h
+    if w.nova > 0.0 {
+        w.vx = lerp(w.vx, NOVA_SPEED, ease(5.0, h))
+        w.vy = lerp(w.vy, -w.y * 1.5, ease(2.0, h))
+        return
+    }
+    if w.vx < CRUISE { w.vx += 320.0 * h }
+    let s = w.speed()
+    if s > CRUISE { w.set_speed(lerp(s, CRUISE, ease(0.42, h))) }
+    if s < 300.0 { w.set_speed(s + 900.0 * h) }
+}
+
+fn World.die(mut w: World) {
+    w.burst(w.x, w.y, 90, 900.0, PINK)
+    w.burst(w.x, w.y, 60, 500.0, WHITE)
+    w.sound |= S_DEATH
+    w.deaths += 1
+    w.tether = 0
+    w.kick(1.6, 0.12)
+    w.enter(DEAD)
+}
+
+fn World.hurt(mut w: World, e: Ent) {
+    if w.safe > 0.0 { return }
+    w.hp -= 1
+    w.safe = 1.3
+    w.tether = 0
+    w.combo = 0
+    let d = hypot(w.x - e.x, w.y - e.y) + 0.001
+    w.vx = (w.x - e.x) / d * 420.0 + 260.0
+    w.vy = (w.y - e.y) / d * 620.0
+    w.sound |= S_HURT
+    w.flash = 0.6
+    w.flash_c = RED
+    w.pop(w.x, w.y + 50.0, M_OUCH)
+    w.kick(1.2, 0.1)
+    if w.hp == 0 { w.die() }
+}
+
+fn World.start_nova(mut w: World) {
+    w.nova = NOVA_TIME
+    w.meter = 1.0
+    w.sound |= S_NOVA
+    w.flash = 0.8
+    w.flash_c = GOLD
+    w.banner = M_NOVA
+    w.banner_t = 0.0
+    w.burst(w.x, w.y, 120, 1000.0, GOLD)
+    w.kick(1.0, 0.12)
+    w.scale *= 1.25
+}
+
+fn World.smash(mut w: World, i: u64, e: Ent) {
+    w.ents[i].kind = NONE
+    let mine = e.kind == MINE
+    w.burst(e.x, e.y, 34, 700.0, if mine { RED } else { ROCKY })
+    w.burst(e.x, e.y, 12, 420.0, GOLD)
+    w.sound |= S_SMASH
+    if w.nova > 0.0 || w.speed() > 700.0 {
+        w.boost_combo(if mine { 120 } else { 60 })
+        // One shout is enough for a cluster.
+        if w.pops[((w.pop_at + 7) % 8).to_u64()].age > 0.25 { w.pop(e.x, e.y + 30.0, M_SMASH) }
+        w.meter += 0.02
+        w.kick(0.55, 0.035)
+    } else {
+        w.combo = 0
+        w.set_speed(w.speed() * 0.72)
+        w.kick(0.8, 0.05)
+    }
+}
+
+/// Move one entity and settle what happens if the astronaut meets it.
+fn World.touch(mut w: World, i: u64, h: f32) {
+    let e = w.ents[i]
+    let phase: f32 = w.clock * 1.6 + frac(e.seed) * 6.28
+    if e.kind == MOON { e.vy = cos(phase) * 150.0 }
+    if e.kind == MINE && w.sector + w.lap > 2 { e.vy = cos(phase) * 70.0 }
+    // A comet waits offstage so you always meet it.
+    if e.kind != COMET || e.x < w.x + 700.0 {
+        e.x += e.vx * h
+        e.y += e.vy * h
+    }
+    if is_anchor(e.kind) { e.t -= e.t * ease(5.0, h) }
+    let dx = e.x - w.x
+    let dy = e.y - w.y
+    let d = hypot(dx, dy) + 0.001
+
+    if e.kind == STAR {
+        let pull: f32 = if w.nova > 0.0 { 420.0 } else { 115.0 }
+        if d < pull { e.t = 1.0 }
+        if e.t > 0.0 {
+            // Faster than the astronaut, or it would trail behind forever.
+            let v = w.speed() + 700.0
+            e.x -= dx / d * v * h
+            e.y -= dy / d * v * h
+        }
+        if d < 42.0 {
+            e.kind = NONE
+            w.chain = if w.chain_t > 0.0 { std.num.min(w.chain + 1, 15) } else { 0 }
+            w.chain_t = 0.9
+            w.note = w.chain
+            w.sound |= S_STAR
+            // Speed makes stars worth more, so drifting down the middle earns nothing.
+            w.meter += 0.017 * unit(w.speed() / 700.0 - 0.45)
+            w.add_score(10)
+            w.burst(e.x, e.y, 5, 240.0, GOLD)
+        }
+    }
+    w.ents[i] = e
+
+    if e.kind == ROCK && d < e.r + 24.0 { w.smash(i, e) }
+    if e.kind == MINE {
+        if d < e.r + 20.0 {
+            if w.nova > 0.0 {
+                w.smash(i, e)
+            } else if w.safe <= 0.0 {
+                w.ents[i].kind = NONE
+                w.burst(e.x, e.y, 50, 800.0, RED)
+                w.hurt(e)
+            }
+        } else if d < e.r + 74.0 {
+            w.ents[i].t = 1.0
+        } else if e.t > 0.0 && d > e.r + 100.0 {
+            w.ents[i].t = 0.0
+            if w.safe <= 0.0 {
+                w.pop(w.x, w.y + 50.0, M_CLOSE)
+                w.boost_combo(40)
+                w.kick(0.2, 0.05)
+            }
+        }
+    }
+    if e.kind == GATE && d < e.r {
+        w.ents[i].kind = NONE
+        w.set_speed(std.num.min(w.speed() * 1.45, TOP))
+        w.vx = w.vx.abs()
+        w.sound |= S_GATE
+        w.pop(e.x, e.y + 60.0, M_WHOOSH)
+        w.boost_combo(50)
+        w.burst(e.x, e.y, 40, 700.0, CYAN)
+        w.kick(0.5, 0.0)
+        w.scale *= 0.9
+    }
+    if e.kind == HEART && d < 90.0 {
+        w.ents[i].kind = NONE
+        w.hp = std.num.min(w.hp + 1, 3)
+        w.sound |= S_GATE
+        w.pop(e.x, e.y + 40.0, M_AIR)
+        w.burst(e.x, e.y, 24, 420.0, GREEN)
+    }
+    // Planets are bumpers. Bouncing costs you your line, not your life.
+    if is_anchor(e.kind) && w.tether == 0 && w.nova <= 0.0 && d < e.r + 24.0 {
+        let nx = -dx / d
+        let ny = -dy / d
+        let out = (w.vx - e.vx) * nx + (w.vy - e.vy) * ny
+        w.x = e.x + nx * (e.r + 24.0)
+        w.y = e.y + ny * (e.r + 24.0)
+        if out < 0.0 {
+            w.vx -= nx * out * 1.85
+            w.vy -= ny * out * 1.85
+            w.ents[i].t = 1.6
+            w.sound |= S_BOUNCE
+            w.burst(w.x, w.y, 10, 300.0, WHITE)
+            w.kick(0.5, 0.02)
+        }
+    }
+}
+
+fn World.chase(mut w: World, h: f32) {
+    let base: f32 = 520.0 + 25.0 * w.sector.to_f32() + 20.0 * std.num.min(w.lap, 6).to_f32()
+    // It winds up after each start, and is never so far behind that you forget it.
+    w.void_x = std.num.max(w.void_x + base * unit(0.25 + w.mode_t * 0.2) * h, w.x - 1750.0)
+    if w.x < w.void_x + 12.0 {
+        w.pop(w.x + 60.0, w.y + 40.0, M_VOID)
+        w.die()
+    }
+}
+
+fn World.step(mut w: World, h: f32, pull: bool) {
+    w.run_t += h
+    w.aim = if w.tether == 0 { w.pick() } else { w.tether }
+    // Holding with nothing in reach keeps asking, so an early press still lands.
+    if pull && w.tether == 0 && w.aim != 0 && w.nova <= 0.0 { w.grab() }
+    if !pull && w.tether != 0 { w.fling() }
+    w.pull = pull
+
+    if w.tether != 0 { w.swing(h) } else { w.coast(h) }
+    w.x += w.vx * h
+    w.y += w.vy * h
+    if w.y.abs() > WALL {
+        let s: f32 = if w.y < 0.0 { -1.0 } else { 1.0 }
+        w.y = s * WALL
+        if w.vy * s > 0.0 {
+            w.vy *= -0.85
+            w.sound |= S_BOUNCE
+            w.burst(w.x, w.y, 14, 340.0, CYAN)
+            w.kick(0.35, 0.0)
+        }
+    }
+    for i in 0..ENTS {
+        if w.ents[i].kind != NONE && w.mode != DEAD { w.touch(i, h) }
+    }
+    if w.mode == DEAD { return }
+
+    w.gold = w.lined_up()
+    w.safe -= h
+    w.chain_t -= h
+    w.combo_t -= h
+    if w.combo_t < 0.0 { w.combo = 0 }
+    if w.nova > 0.0 {
+        w.nova -= h
+        w.meter = unit(w.nova / NOVA_TIME)
+        if w.nova <= 0.0 { w.safe = 1.0 }
+    } else if w.meter >= 1.0 {
+        w.tether = 0
+        w.start_nova()
+    }
+    w.chase(h)
+
+    let sector = (w.x / SECTOR_LEN).to_u32()
+    if w.mode == DEAD || sector <= w.sector { return }
+    w.sound |= S_SECTOR
+    w.flash = 0.5
+    w.flash_c = WHITE
+    if sector < SECTORS {
+        w.sector = sector
+        w.hp = 3
+        w.banner = M_SECTOR + sector
+        w.banner_t = 0.0
+        return
+    }
+    if w.mode == TITLE {
+        w.begin(TITLE)
+        return
+    }
+    w.tether = 0
+    w.nova = 0.0
+    if w.warp == 0 && (w.best <= 0.0 || w.run_t < w.best) { w.best = w.run_t }
+    w.enter(HOME)
+}
+
+pub const EARTH_R: f32 = 900.0
+pub const EARTH_AT: f32 = 74500.0
+
+/// The last fall. Nothing can go wrong now.
+fn World.fall(mut w: World, h: f32) {
+    if w.landed { return }
+    let dx = EARTH_AT - w.x
+    let d = hypot(dx, w.y) + 0.001
+    w.vx = lerp(w.vx, dx / d * 760.0, ease(3.0, h))
+    w.vy = lerp(w.vy, -w.y / d * 760.0, ease(3.0, h))
+    w.x += w.vx * h
+    w.y += w.vy * h
+    if d < EARTH_R + 260.0 { w.burst(w.x, w.y, 3, 260.0, GOLD) }
+    if d < EARTH_R + 10.0 {
+        w.landed = true
+        w.mode_t = 0.0
+        w.flash = 1.2
+        w.flash_c = WHITE
+        w.shake = 1.6
+        w.sound |= S_SECTOR | S_NOVA
+        w.burst(w.x, w.y, 200, 900.0, GOLD)
+        w.burst(w.x, w.y, 200, 700.0, CYAN)
+    }
+}
+
+/// Plays the title screen, and in tests proves there is a way home.
+pub fn World.bot(w: World) -> bool {
+    if w.nova > 0.0 { return false }
+    if w.tether != 0 {
+        if w.gold && w.rope_t > 0.12 { return false }
+        // Do not circle for ever waiting for the perfect line.
+        let hurry = w.x - w.void_x < 700.0
+        return w.vx < w.speed() * (if hurry { 0.35f32 } else { 0.8 }) || (w.rope_t < 0.45 && !hurry)
+    }
+    if w.aim == 0 || w.free_t < 0.12 { return false }
+    let e = w.ents[(w.aim - 1).to_u64()]
+    let leaving = w.y * w.vy > 0.0 && w.y.abs() > 420.0
+    e.x - w.x < 70.0 || (leaving && e.x > w.x - 60.0)
+}
+
+/// Four particles per instruction: drag, drift, fade.
+fn World.sparks(mut w: World, h: f32) {
+    let step = std.simd.f32x4.splat(h)
+    let drag = std.simd.f32x4.splat(1.0 / (1.0 + 2.2 * h))
+    let i: u64 = 0
+    while i < PARTS {
+        let vx = std.simd.f32x4.load_slice(w.pvx, i) * drag
+        let vy = std.simd.f32x4.load_slice(w.pvy, i) * drag
+        std.simd.f32x4.store_slice(vx, mut w.pvx, i)
+        std.simd.f32x4.store_slice(vy, mut w.pvy, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(w.px, i) + vx * step, mut w.px, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(w.py, i) + vy * step, mut w.py, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(w.life, i) - std.simd.f32x4.load_slice(w.fade, i) * step, mut w.life, i)
+        i += 4
+    }
+}
+
+fn World.leave_trail(mut w: World, h: f32) {
+    w.trail_t += h
+    while w.trail_t > 0.012 {
+        w.trail_t -= 0.012
+        for i in 0..TRAIL - 1 {
+            let j = TRAIL - 1 - i
+            w.trail_x[j] = w.trail_x[j - 1]
+            w.trail_y[j] = w.trail_y[j - 1]
+        }
+        w.trail_x[0] = w.x
+        w.trail_y[0] = w.y
+    }
+}
+
+/// Hang from the tether, or somersault between them.
+fn World.tumble(mut w: World, h: f32) {
+    let ux: f32 = w.ux - w.uy * 3.2 * h
+    let uy: f32 = w.uy + w.ux * 3.2 * h
+    if w.tether != 0 {
+        let e = w.ents[(w.tether - 1).to_u64()]
+        let d = hypot(e.x - w.x, e.y - w.y) + 0.001
+        ux = lerp(w.ux, (e.x - w.x) / d, ease(14.0, h))
+        uy = lerp(w.uy, (e.y - w.y) / d, ease(14.0, h))
+    }
+    let n = hypot(ux, uy) + 0.001
+    w.ux = ux / n
+    w.uy = uy / n
+}
+
+/// How fast time should run. The first swing is taught in slow motion.
+fn World.tempo(w: World) -> f32 {
+    if w.mode == DEAD { return 0.3 }
+    if w.mode != PLAY { return 1.0 }
+    if w.tutor == 0 && w.x > 260.0 { return 0.03 }
+    if w.tutor == 1 && w.gold && w.rope_t > 0.4 { return 0.03 }
+    if w.x - w.void_x < 230.0 { return 0.72 }
+    1.0
+}
+
+/// One screen frame: `dt` real seconds with the button up or down.
+pub fn World.advance(mut w: World, dt: f32, hold: bool) {
+    let press = hold && !w.held
+    w.held = hold
+    w.sound = 0
+    w.clock += dt
+    w.mode_t += dt
+    w.banner_t += dt
+    w.flash -= w.flash * ease(7.0, dt)
+    w.shake -= w.shake * ease(5.0, dt)
+    if w.mode == TITLE && press {
+        w.lap = 0
+        w.begin(PLAY)
+    }
+    if w.mode == HOME && w.landed && press && w.mode_t > 2.0 {
+        w.lap += 1
+        w.warp = 0
+        w.begin(PLAY)
+    }
+    if w.mode == DEAD && w.mode_t > 0.9 {
+        let back = w.sector
+        w.enter(if w.demo { TITLE } else { PLAY })
+        w.place(back)
+        w.flash = 0.4
+        w.flash_c = CYAN
+    }
+
+    w.pace = lerp(w.pace, w.tempo(), ease(16.0, dt))
+    let s: f32 = dt * w.pace
+    if w.stop > 0.0 {
+        w.stop -= dt
+        s = 0.0
+    }
+    if s > 0.0 {
+        let n = std.num.min((s * 125.0).to_u32() + 1, 8)
+        let h: f32 = s / n.to_f32()
+        for _ in 0..n {
+            if w.mode == HOME { w.fall(h) }
+            if w.mode == PLAY { w.step(h, hold) }
+            if w.mode == TITLE {
+                let go = w.bot()
+                w.step(h, go)
+            }
+        }
+        w.stream()
+        w.leave_trail(s)
+        w.sparks(s)
+        w.tumble(s)
+    }
+    for i in 0..POPS { w.pops[i].age += dt }
+    w.energy = if w.mode == PLAY {
+        if w.nova > 0.0 { 1.0 } else { 0.5 + 0.05 * std.num.min(w.combo, 8).to_f32() }
+    } else if w.mode == HOME { 0.7 } else { 0.2 }
+}

@@ -1,0 +1,205 @@
+/// Every byte of game state. Blood has no mutable globals, so the page owns one
+/// `World` in wasm memory and lends it to each exported call.
+namespace game
+
+pub const ENTS: u64 = 256
+pub const PARTS: u64 = 1024
+pub const INSTS: u64 = 4096
+pub const TRAIL: u64 = 40
+pub const POPS: u64 = 8
+
+/// Distance between anchors, anchors per sector, and the sectors before Earth.
+pub const CHUNK: f32 = 520.0
+pub const PER_SECTOR: u32 = 28
+pub const SECTORS: u32 = 5
+pub const SECTOR_LEN: f32 = 14560.0
+pub const EARTH_X: f32 = 72800.0
+/// Half the height of the corridor, and how far a tether reaches.
+pub const WALL: f32 = 620.0
+pub const REACH: f32 = 620.0
+
+pub const NONE: u32 = 0
+pub const PLANET: u32 = 1
+pub const MOON: u32 = 2
+pub const COMET: u32 = 3
+pub const STAR: u32 = 4
+pub const ROCK: u32 = 5
+pub const MINE: u32 = 6
+pub const GATE: u32 = 7
+pub const HEART: u32 = 8
+
+/// What the game is doing.
+pub const TITLE: u32 = 0
+pub const PLAY: u32 = 1
+pub const DEAD: u32 = 2
+pub const HOME: u32 = 3
+
+/// Words that float up or fill the screen. `draw.blood` spells them.
+pub const M_PERFECT: u32 = 1
+pub const M_CLOSE: u32 = 2
+pub const M_SMASH: u32 = 3
+pub const M_OUCH: u32 = 4
+pub const M_NOVA: u32 = 5
+pub const M_WHOOSH: u32 = 6
+pub const M_RIDE: u32 = 7
+pub const M_AIR: u32 = 8
+pub const M_VOID: u32 = 9
+/// Sector `n`'s banner is `M_SECTOR + n`.
+pub const M_SECTOR: u32 = 16
+
+/// Colours are little-endian RGBA, so they read as 0xAABBGGRR.
+pub const WHITE: u32 = 0xffffffff
+pub const CYAN: u32 = 0xffffe05a
+pub const GOLD: u32 = 0xff4ad2ff
+pub const PINK: u32 = 0xffb45aff
+pub const RED: u32 = 0xff4038ff
+pub const GREEN: u32 = 0xff9cff6a
+pub const ROCKY: u32 = 0xff7f93b0
+
+/// Sound events, one bit each. `synth.blood` turns them into voices.
+pub const S_GRAB: u32 = 1
+pub const S_FLING: u32 = 2
+pub const S_PERFECT: u32 = 4
+pub const S_STAR: u32 = 8
+pub const S_SMASH: u32 = 16
+pub const S_HURT: u32 = 32
+pub const S_NOVA: u32 = 64
+pub const S_DEATH: u32 = 128
+pub const S_GATE: u32 = 256
+pub const S_SECTOR: u32 = 512
+pub const S_BOUNCE: u32 = 1024
+
+@derive(Copy)
+@repr(C)
+pub struct Ent {
+    kind: u32
+    seed: u32
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    r: f32
+    /// Per-kind memory: a planet's wobble, a star being pulled, a mine narrowly missed.
+    t: f32
+}
+
+/// One GPU instance. The page uploads this array as it is: 32 bytes, no conversion.
+@derive(Copy)
+@repr(C)
+pub struct Inst {
+    x: f32
+    y: f32
+    hx: f32
+    hy: f32
+    r: f32
+    g: f32
+    color: u32
+    kind: u32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Pop {
+    x: f32
+    y: f32
+    age: f32
+    msg: u32
+}
+
+@repr(C)
+pub struct World {
+    // The page reads this header; keep its order in step with web/shell.js.
+    insts: u32
+    sound: u32
+    note: u32
+    energy: f32
+    /// Fastest trip home in seconds. The page saves and restores it.
+    best: f32
+    /// Developer jump: start in this sector (`#3` in the URL).
+    warp: u32
+    uni: [f32; 16]
+
+    // Run
+    mode: u32
+    clock: f32
+    mode_t: f32
+    run_t: f32
+    seed: u32
+    rng: u32
+    lap: u32
+    deaths: u32
+    score: u32
+    sector: u32
+    chunk: u32
+    tutor: u32
+    /// The button last frame, and whether the astronaut is asking for a tether.
+    held: bool
+    pull: bool
+    landed: bool
+    gold: bool
+    /// The bot is playing behind the title.
+    demo: bool
+
+    // Astronaut
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    hp: u32
+    safe: f32
+    nova: f32
+    meter: f32
+    combo: u32
+    combo_t: f32
+    chain: u32
+    chain_t: f32
+    /// Which way the astronaut's head points.
+    ux: f32
+    uy: f32
+    /// Tethered entity + 1, the one a press would grab + 1, rope length and time on it.
+    tether: u32
+    aim: u32
+    rope: f32
+    rope_t: f32
+    free_t: f32
+
+    void_x: f32
+
+    // Feel
+    pace: f32
+    stop: f32
+    shake: f32
+    flash: f32
+    flash_c: u32
+    banner: u32
+    banner_t: f32
+
+    // Camera, in world units. `scale` maps world to view units.
+    cx: f32
+    cy: f32
+    scale: f32
+    view_l: f32
+    tall: bool
+    jx: f32
+    jy: f32
+    tint: [f32; 3]
+
+    ents: [Ent; 256]
+    pops: [Pop; 8]
+    pop_at: u32
+    trail_x: [f32; 40]
+    trail_y: [f32; 40]
+    trail_t: f32
+
+    // Particles as columns, so four move per SIMD instruction.
+    part_at: u32
+    px: [f32; 1024]
+    py: [f32; 1024]
+    pvx: [f32; 1024]
+    pvy: [f32; 1024]
+    life: [f32; 1024]
+    fade: [f32; 1024]
+    pcol: [u32; 1024]
+
+    out: [Inst; 4096]
+}

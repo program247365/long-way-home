@@ -1,0 +1,36 @@
+/// Everything the page can call. Each export borrows the state it works on.
+namespace game
+
+@export("g_size")
+pub fn world_size() -> u32 { std.mem.size_of<World>().to_u32() }
+
+/// Offset of the instance array: it is the last field.
+@export("g_out")
+pub fn out_offset() -> u32 { (std.mem.size_of<World>() - std.mem.size_of<Inst>() * INSTS).to_u32() }
+
+/// Fresh memory is all zeroes, which is a valid `World`. Set the few fields that differ.
+@export("g_init")
+pub fn init(mut w: World) {
+    w.rng = 2463534242
+    w.scale = 0.8
+    w.pace = 1.0
+    for i in 0..POPS { w.pops[i].age = 9.0 }
+    w.begin(if w.warp > 0 { PLAY } else { TITLE })
+}
+
+/// Advance by `dt` seconds and draw. Afterwards `out[0..insts]` is ready to upload.
+@export("g_frame")
+pub fn frame(mut w: World, dt: f32, hold: u32, aspect: f32) {
+    w.advance(dt, hold != 0)
+    w.render(dt, aspect)
+}
+
+@export("a_size")
+pub fn synth_size() -> u32 { std.mem.size_of<Synth>().to_u32() }
+
+/// Render 128 stereo frames, after starting any effects in `bits`.
+@export("a_fill")
+pub fn fill(mut s: Synth, bits: u32) {
+    if bits != 0 { s.cue(bits) }
+    s.fill()
+}
