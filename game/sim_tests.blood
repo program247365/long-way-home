@@ -2,9 +2,10 @@ namespace game
 
 priv fn blank() -> World {
     World {
-        insts: 0, sound: 0, note: 0, energy: 0.0, best: 0.0, warp: 0, uni: [0.0; 16]
-        mode: 0, clock: 0.0, mode_t: 0.0, run_t: 0.0, seed: 0, rng: 9, lap: 0, deaths: 0, score: 0
+        insts: 0, sound: 0, note: 0, energy: 0.0, best: 0.0, warp: 0, share: 0, uni: [0.0; 16]
+        mode: 0, clock: 0.0, ticks: 0, mode_t: 0.0, run_t: 0.0, seed: 0, rng: 9, lap: 0, deaths: 0, score: 0
         sector: 0, chunk: 0, tutor: 3, held: false, pull: false, landed: false, gold: false, demo: false
+        left: 0.0, race: 0.0, ghost: false
         x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, hp: 3, safe: 0.0, nova: 0.0, meter: 0.0
         combo: 0, combo_t: 0.0, chain: 0, chain_t: 0.0, ux: 0.0, uy: 1.0
         tether: 0, aim: 0, rope: 0.0, rope_t: 0.0, free_t: 0.0, void_x: 0.0
@@ -15,48 +16,118 @@ priv fn blank() -> World {
         trail_x: [0.0; 40], trail_y: [0.0; 40], trail_t: 0.0
         part_at: 0, px: [0.0; 1024], py: [0.0; 1024], pvx: [0.0; 1024], pvy: [0.0; 1024]
         life: [0.0; 1024], fade: [0.0; 1024], pcol: [0; 1024]
+        tape_n: 0, tape_at: 0, gap: 0, tape: [0; 8192]
         out: [Inst { x: 0.0, y: 0.0, hx: 0.0, hy: 0.0, r: 0.0, g: 0.0, color: 0, kind: 0 }; 4096]
     }
 }
 
-/// Play one trip with the bot at 60 frames a second. Answers seconds taken, deaths, and arrival.
-priv fn trip(lap: u32) -> (f32, u32, bool) {
+/// A world at the start of a trip, past the tutorial.
+priv fn start(lap: u32) -> World {
     let w = blank()
     w.lap = lap
     w.begin(PLAY)
     w.tutor = 3
-    let frames: u32 = 0
-    while w.mode != HOME && frames < 60 * 900 {
-        let hold = w.bot()
-        w.advance(0.0166667, hold)
-        frames += 1
-    }
-    (w.run_t, w.deaths, w.mode == HOME)
+    w
 }
 
+/// How good it is to be here a second and two thirds from now, if you wait, hold, then play like the bot.
+priv fn imagine(from: World, wait: u32, hold: u32) -> f32 {
+    let w = from.clone()
+    for t in 0..400u32 {
+        w.advance(if t < wait + hold { t >= wait } else { w.bot() })
+        if w.mode == DEAD { return -5000.0 + t.to_f32() }
+        if w.mode == HOME { return 90000.0 }
+    }
+    w.x + 0.5 * w.vx - (if w.hp < from.hp { 700.0f32 } else { 0.0 })
+}
+
+/// Somebody who thinks ahead but has slow hands: four decisions a second, and every change of the
+/// button lands up to a tenth of a second late. Answers seconds, deaths and arrival.
+priv fn person(lap: u32) -> (u32, u32, bool) {
+    let w = start(lap)
+    let waits: [u32; 4] = [0, 24, 56, 96]
+    let holds: [u32; 6] = [0, 32, 72, 120, 180, 260]
+    let down = false
+    let changes: u32 = 0
+    let late: u32 = 0
+    for _ in 0..4 * 600u32 {
+        if w.mode == HOME { break }
+        let best: f32 = -1.0e9
+        let wait: u32 = 0
+        let hold: u32 = 0
+        if w.mode == PLAY {
+            for a in waits {
+                for b in holds {
+                    if b == 0 && a > 0 { continue }
+                    let good = imagine(w, a, b)
+                    if good > best {
+                        best = good
+                        wait = a
+                        hold = b
+                    }
+                }
+            }
+        }
+        for t in 0..60u32 {
+            let want = if t < wait + hold { t >= wait } else { w.bot() }
+            if want == down {
+                late = 0
+            } else {
+                if late == 0 { late = 1 + hash(lap, changes) % 25 }
+                late -= 1
+                if late == 0 {
+                    down = want
+                    changes += 1
+                }
+            }
+            w.advance(down)
+        }
+    }
+    (w.run_t.to_u32(), w.deaths, w.mode == HOME)
+}
+
+/// Every road must be one a person can finish.
+@timeout(ms: 600000)
+test "no unfair maps" {
+    provide { std.tasks.PoolTasks } {
+        let laps = std.Vec.new<u32>()
+        for lap in 0..40u32 { laps.push(lap) }
+        let trips = std.tasks.par_map(laps, { lap => person(lap) })
+        let unfair = ""
+        for lap in 0..trips.len() {
+            let (time, deaths, home) = trips[lap]
+            if !home || deaths > 6 { unfair = "$unfair map $lap: home $home, $deaths deaths, $time s;" }
+        }
+        assert unfair == ""
+    }
+}
+
+/// The title screen's bot is a poor pilot, but it must not look lost.
 test "the bot gets home for four laps" {
     for lap in 0..4u32 {
-        let (time, deaths, home) = trip(lap)
-        dbg("lap $lap: ${time.to_u32()}s, $deaths deaths, home $home")
-        assert home && deaths < 30 && time < 300.0
+        let w = start(lap)
+        for _ in 0..240 * 600u32 {
+            if w.mode == HOME { break }
+            w.advance(w.bot())
+        }
+        dbg("lap $lap: ${w.run_t.to_u32()}s, ${w.deaths} deaths, home ${w.mode == HOME}")
+        assert w.mode == HOME && w.deaths < 30 && w.run_t < 300.0
     }
 }
 
 /// Stars kept across deaths do buy a drifter the odd nova: mercy, not a strategy.
 test "drifting does not get you home" {
-    let w = blank()
-    w.begin(PLAY)
-    w.tutor = 3
-    for _ in 0..60 * 120u32 { w.advance(0.0166667, false) }
+    let w = start(0)
+    for _ in 0..240 * 120u32 { w.advance(false) }
     dbg("idle: ${w.deaths} deaths, sector ${w.sector}")
     assert w.mode != HOME && w.deaths > 3
 }
 
 test "a paused frame draws but changes nothing" {
-    let w = blank()
-    w.begin(PLAY)
-    for _ in 0..90u32 { frame(mut w, 0.0166667, 1, 1.7) }
+    let w = start(0)
+    let g = blank()
+    for _ in 0..90u32 { frame(mut w, mut g, 0.0166667, 1, 1.7) }
     let (x, y, clock, held) = (w.x, w.y, w.clock, w.held)
-    for _ in 0..60u32 { frame(mut w, 0.0166667, PAUSED, 1.7) }
+    for _ in 0..60u32 { frame(mut w, mut g, 0.0166667, PAUSED, 1.7) }
     assert w.x == x && w.y == y && w.clock == clock && w.held == held && w.insts > 0
 }

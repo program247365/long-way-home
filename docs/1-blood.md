@@ -143,7 +143,7 @@ This is the heart of the language. A parameter is one of three things:
 | `mut w: World` | borrowed, and I will change it |
 | `move w: World` | give it to me; you can't use it after |
 
-Passing `World` costs nothing, though it is 168 KB, because a borrow is a pointer. No `&` in sight.
+Passing `World` costs nothing, though it is 176 KB, because a borrow is a pointer. No `&` in sight.
 
 Writing through a plain borrow is refused:
 
@@ -243,7 +243,7 @@ Tests sit next to the code and need no framework:
 test "drifting does not get you home" {
     let w = blank()
     w.begin(PLAY)
-    for _ in 0..60 * 120u32 { w.advance(0.0166667, false) }
+    for _ in 0..240 * 120u32 { w.advance(false) }
     dbg("idle: ${w.deaths} deaths, sector ${w.sector}")
     assert w.mode != HOME && w.deaths > 3
 }
@@ -251,11 +251,27 @@ test "drifting does not get you home" {
 
 `dbg` prints while you work and vanishes in release builds. `${…}` puts a value in a string.
 
+### Tests on every core
+
+One test plays forty whole trips, and each pretend player looks ahead by copying the `World` and trying
+things on the copy. That is a lot of work, so it goes to all the cores:
+
+```blood
+provide { std.tasks.PoolTasks } {
+    let trips = std.tasks.par_map(laps, { lap => person(lap) })
+    …
+}
+```
+
+`par_map` needs a service that runs tasks, and `provide` supplies one for the block. The package
+file must allow that too: `test_caps: [.Scheduler]` grants it to tests, while the game itself keeps
+`caps: []`. There is no lock to forget, because `person` builds its own `World` and shares nothing.
+
 ## The commands you'll use
 
     blood check                 # types and ownership; fast, run it constantly
     blood test -k drifting      # tests whose name matches
-    blood test --release        # 0.6 s here, against 20 s for the debug build
+    blood test --release        # optimised; the map test plays for minutes without it
     blood lint                  # style and dead code
     blood show World.fling      # a function's source, wherever it lives
     blood guide ownership       # the manual, a topic at a time (`blood guide list`)

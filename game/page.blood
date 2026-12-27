@@ -21,16 +21,41 @@ pub fn init(mut w: World) {
 pub const HOLD: u32 = 1
 pub const PAUSED: u32 = 2
 
+/// Race the ghost whose tape the page has copied into `g`. Answers its time, or zero if it never got home.
+@export("g_race")
+pub fn race(mut w: World, mut g: World, bytes: u32) -> f32 {
+    let time = g.prove(bytes)
+    w.race = if time > 0.0 { time } else { -1.0 }
+    if time > 0.0 { w.lap = g.lap }
+    w.begin(TITLE)
+    time
+}
+
 /// Advance by `dt` seconds and draw. Afterwards `out[0..insts]` is ready to upload.
 @export("g_frame")
-pub fn frame(mut w: World, dt: f32, input: u32, aspect: f32) {
+pub fn frame(mut w: World, mut g: World, dt: f32, input: u32, aspect: f32) {
     if input & PAUSED != 0 {
-        w.render(0.0, aspect)
+        w.render(g, 0.0, aspect)
         w.paused()
         return
     }
-    w.advance(dt, input & HOLD != 0)
-    w.render(dt, aspect)
+    w.sound = 0
+    w.left += dt
+    while w.left >= TICK {
+        w.left -= TICK
+        w.advance(input & HOLD != 0)
+    }
+    if w.race > 0.0 && w.mode != TITLE && !w.demo { g.follow(w.run_t) }
+
+    // Draw where the astronaut is by now, not where the last tick left them.
+    let (x, y) = (w.x, w.y)
+    if w.mode != DEAD && !w.landed && w.stop <= 0.0 {
+        w.x += w.vx * w.left * w.pace
+        w.y += w.vy * w.left * w.pace
+    }
+    w.render(g, dt, aspect)
+    w.x = x
+    w.y = y
 }
 
 @export("a_size")

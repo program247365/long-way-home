@@ -25,14 +25,18 @@ if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
 }
 gl.useProgram(program);
 
-// New pages arrive zeroed, which is a valid World. Nothing grows memory after this.
-const world = blood.memory.buffer.byteLength;
-blood.memory.grow(Math.ceil(blood.g_size() / 65536));
+// New pages arrive zeroed, which is a valid World. One is yours, the other is a ghost's.
+// Nothing grows memory after this.
+const world = blood.memory.buffer.byteLength, ghost = world + blood.g_size();
+blood.memory.grow(Math.ceil(blood.g_size() * 2 / 65536));
 const heap = blood.memory.buffer;
-const ints = new Uint32Array(heap, world, 6);
-const floats = new Float32Array(heap, world, 22);
+const ints = new Uint32Array(heap, world, 7);
+const floats = new Float32Array(heap, world, 23);
 const instances = new Uint8Array(heap, world + blood.g_out());
-const [COUNT, SOUND, NOTE, ENERGY, BEST, WARP, UNIFORMS] = [0, 1, 2, 3, 4, 5, 6];
+const [COUNT, SOUND, NOTE, ENERGY, BEST, WARP, SHARE, UNIFORMS] = [0, 1, 2, 3, 4, 5, 6, 7];
+// A world's last two fields are its tape and the instances.
+const TAPE = 8192;
+const tape = (of) => new Uint8Array(heap, of + blood.g_out() - TAPE, TAPE);
 
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, 4096 * 32, gl.STREAM_DRAW);
@@ -54,6 +58,17 @@ floats[BEST] = saved;
 ints[WARP] = Math.max(0, parseInt(location.hash.slice(1)) - 1 || 0);
 blood.g_init(world);
 
+// `#g=...` is somebody's trip: the presses, and nothing else. Blood flies it to find its time.
+const link = location.hash.match(/^#g=(.+)/)?.[1];
+if (link) {
+  let bytes = [];
+  try { bytes = Uint8Array.from(atob(link.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)); } catch {}
+  if (bytes.length > TAPE) bytes = [];
+  tape(ghost).set(bytes);
+  blood.g_race(world, ghost, bytes.length);
+}
+addEventListener("hashchange", () => location.reload());
+
 // Audio runs a second copy of the module on its own thread.
 let audio, port, muted = false;
 const listen = async () => {
@@ -68,7 +83,7 @@ const listen = async () => {
 };
 
 // The pause button is on screen exactly when there is something to pause.
-const button = document.querySelector("button");
+const [button, sharer] = document.querySelectorAll("button");
 const PAUSED = 2;
 let held = 0, paused = 0;
 const pause = () => {
@@ -82,6 +97,19 @@ const resume = () => {
   paused = 0;
   listen().catch(console.warn);
 };
+// Hand over the trip that just ended as a link. Phones get their share sheet.
+const share = async () => {
+  const code = btoa(String.fromCharCode(...tape(world).subarray(0, ints[SHARE]))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+  // Also in the address bar, in case neither way of sharing is allowed.
+  history.replaceState(0, "", "#g=" + code);
+  try {
+    if (navigator.share && matchMedia("(pointer:coarse)").matches) return await navigator.share({ text: "Race my ghost home", url: location.href });
+    await navigator.clipboard.writeText(location.href);
+    sharer.textContent = "LINK COPIED";
+  } catch (e) {
+    if (e.name !== "AbortError") sharer.textContent = "COPY THE ADDRESS";
+  }
+};
 const pauses = (e) => /^(p|escape)$/i.test(e.key);
 
 const press = (e) => {
@@ -92,6 +120,7 @@ const press = (e) => {
   }
   if (e.cancelable) e.preventDefault();
   if (e.repeat) return;
+  if (e.key === "s" && !sharer.hidden) return share();
   if (pauses(e)) return paused ? resume() : pause();
   held = 1;
   resume();
@@ -99,6 +128,9 @@ const press = (e) => {
 // Letting go while paused doesn't count, so a swing is still a swing when you come back.
 const release = (e) => { if (!paused && !pauses(e)) held = 0; };
 button.addEventListener("pointerdown", (e) => { e.stopPropagation(); pause(); });
+// Sharing needs a finished click, and neither half of that click may start the next trip.
+sharer.addEventListener("pointerdown", (e) => e.stopPropagation());
+sharer.addEventListener("click", () => { sharer.blur(); share(); });
 addEventListener("blur", pause);
 document.addEventListener("visibilitychange", () => document.hidden && pause());
 // A finger going down does not unlock sound, only one coming up does.
@@ -130,11 +162,15 @@ const frame = (now) => {
     gl.viewport(0, 0, w, h);
   }
 
-  blood.g_frame(world, dt, held | paused, w / h);
+  blood.g_frame(world, ghost, dt, held | paused, w / h);
   gl.uniform4fv(uniforms, floats.subarray(UNIFORMS, UNIFORMS + 16));
   gl.bufferSubData(gl.ARRAY_BUFFER, 0, instances, 0, ints[COUNT] * 32);
   gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ints[COUNT]);
 
+  if (sharer.hidden === ints[SHARE] > 0) {
+    sharer.hidden = !ints[SHARE];
+    sharer.textContent = "SHARE YOUR GHOST";
+  }
   if (!paused) port?.postMessage([ints[SOUND], ints[NOTE], floats[ENERGY]]);
   if (floats[BEST] !== saved) {
     saved = floats[BEST];

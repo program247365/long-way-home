@@ -54,7 +54,7 @@ void main() {
     o = vec4((C.rgb * s * s * s * .6 + mix(C.rgb, vec3(1), .3) * clamp(1. - d, 0., 1.)) * C.a, 0);
   } else if (K == 3) {
     float light = .72 + .28 * clamp(dot(p, vec2(-.6, .8)) / (r + sqrt(h)) + .3, 0., 1.);
-    o = vec4(C.rgb * light * smoothstep(0., -1.8, d + .6), 1) * aa;
+    o = vec4(C.rgb * light * smoothstep(0., -1.8, d + .6), 1) * aa * C.a;
   } else if (K == 4) {
     // Turn into the rock's own frame, then dent the outline and light the lumps.
     vec2 e = normalize(A.zw), q = vec2(dot(n, e), dot(n, vec2(-e.y, e.x)));

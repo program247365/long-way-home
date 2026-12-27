@@ -13,7 +13,7 @@ await $`blood build game --emit cdylib --target wasm32-unknown-unknown --opt ${p
 note("blood build", "dist/1.wasm");
 
 // 2. Drop every export the page never calls, and all the code only they reached.
-const keep = ["memory", "g_size", "g_out", "g_init", "g_frame", "a_size", "a_fill"];
+const keep = ["memory", "g_size", "g_out", "g_init", "g_frame", "g_race", "a_size", "a_fill"];
 writeFileSync("dist/keep.json", JSON.stringify([
   { name: "page", reaches: keep, root: true },
   ...keep.map((name) => ({ name, export: name })),

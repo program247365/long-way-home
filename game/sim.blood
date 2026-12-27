@@ -97,11 +97,21 @@ pub fn World.begin(mut w: World, mode: u32) {
     w.deaths = 0
     w.score = 0
     w.meter = 0.0
+    w.share = 0
     w.tutor = if mode == PLAY && w.lap == 0 && w.warp == 0 { 0 } else { 3 }
     w.place(std.num.min(w.warp, SECTORS - 1))
     w.cx = w.x + 300.0
     w.cy = 0.0
     if mode == PLAY {
+        // Nothing from before may leak into a trip, or its ghost would fly another way.
+        w.clock = 0.0
+        w.ticks = 0
+        w.pace = 1.0
+        w.stop = 0.0
+        w.chain = 0
+        w.chain_t = 0.0
+        w.gold = false
+        w.rewind()
         // The ship did not make it.
         w.burst(w.x - 60.0, 0.0, 160, 900.0, GOLD)
         w.burst(w.x - 60.0, 0.0, 120, 600.0, RED)
@@ -454,6 +464,7 @@ fn World.step(mut w: World, h: f32, pull: bool) {
     w.nova = 0.0
     if w.warp == 0 && (w.best <= 0.0 || w.run_t < w.best) { w.best = w.run_t }
     w.enter(HOME)
+    w.write_gap()
 }
 
 pub const EARTH_R: f32 = 900.0
@@ -472,6 +483,7 @@ fn World.fall(mut w: World, h: f32) {
     if d < EARTH_R + 10.0 {
         w.landed = true
         w.mode_t = 0.0
+        w.share = if w.warp == 0 && w.tape_n.to_u64() <= TAPE { w.tape_n } else { 0 }
         w.flash = 1.2
         w.flash_c = WHITE
         w.shake = 1.6
@@ -481,8 +493,10 @@ fn World.fall(mut w: World, h: f32) {
     }
 }
 
-/// Plays the title screen, and in tests proves there is a way home.
+/// Plays the title screen. It decides thirty times a second: any quicker and it lets go at the
+/// first glint of gold, on the very edge of a good line.
 pub fn World.bot(w: World) -> bool {
+    if w.ticks != 0 { return w.pull }
     if w.nova > 0.0 { return false }
     if w.tether != 0 {
         if w.gold && w.rope_t > 0.12 { return false }
@@ -552,24 +566,36 @@ fn World.tempo(w: World) -> f32 {
     1.0
 }
 
-/// One screen frame: `dt` real seconds with the button up or down.
-pub fn World.advance(mut w: World, dt: f32, hold: bool) {
+/// One tick, with the button up or down.
+pub fn World.advance(mut w: World, hold: bool) {
+    let dt = TICK
     let press = hold && !w.held
+    if !w.ghost && (w.mode == PLAY || w.mode == DEAD) {
+        if hold != w.held { w.write_gap() }
+        w.gap += 1
+    }
     w.held = hold
-    w.sound = 0
     w.clock += dt
+    w.ticks = (w.ticks + 1) & 7
     w.mode_t += dt
     w.banner_t += dt
     w.flash -= w.flash * ease(7.0, dt)
     w.shake -= w.shake * ease(5.0, dt)
     if w.mode == TITLE && press {
-        w.lap = 0
+        // A race is on the ghost's road.
+        if w.race <= 0.0 { w.lap = 0 }
         w.begin(PLAY)
+        return
     }
     if w.mode == HOME && w.landed && press && w.mode_t > 2.0 {
-        w.lap += 1
+        // Lose to a ghost and you get another go at it.
+        if w.race <= 0.0 || w.run_t < w.race {
+            w.race = 0.0
+            w.lap += 1
+        }
         w.warp = 0
         w.begin(PLAY)
+        return
     }
     if w.mode == DEAD && w.mode_t > 0.9 {
         let back = w.sector
@@ -586,15 +612,13 @@ pub fn World.advance(mut w: World, dt: f32, hold: bool) {
         s = 0.0
     }
     if s > 0.0 {
-        let n = std.num.min((s * 125.0).to_u32() + 1, 8)
-        let h: f32 = s / n.to_f32()
-        for _ in 0..n {
-            if w.mode == HOME { w.fall(h) }
-            if w.mode == PLAY { w.step(h, hold) }
-            if w.mode == TITLE {
-                let go = w.bot()
-                w.step(h, go)
-            }
+        if w.mode == HOME {
+            w.fall(s)
+        } else if w.mode == PLAY {
+            w.step(s, hold)
+        } else if w.mode == TITLE {
+            let go = w.bot()
+            w.step(s, go)
         }
         w.stream()
         w.leave_trail(s)

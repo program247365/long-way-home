@@ -5,8 +5,9 @@
 <meta name="description" content="A one-button game about an astronaut getting home. Hold to swing, let go to fly.">
 <link rel="icon" href="data:,"><title>Long Way Home</title>
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#06030f}canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair}
-button{position:fixed;left:1vmin;top:8vmin;width:max(44px,7vmin);height:max(44px,7vmin);border:0;opacity:.6;touch-action:none;cursor:pointer;background:linear-gradient(90deg,#fff 36%,#0000 0 64%,#fff 0) center/44% 50% no-repeat}button:hover{opacity:1}@media(max-aspect-ratio:1){button{top:13vmin}}</style>
+button{position:fixed;border:0;touch-action:none;cursor:pointer}[aria-label=Pause]{left:1vmin;top:8vmin;width:max(44px,7vmin);height:max(44px,7vmin);opacity:.6;background:linear-gradient(90deg,#fff 36%,#0000 0 64%,#fff 0) center/44% 50% no-repeat}button:hover{opacity:1}#s{left:50%;bottom:11vmin;transform:translate(-50%);padding:.7em 1.2em;border-radius:2em;font:700 max(16px,2.4vmin) ui-monospace,monospace;letter-spacing:.1em;white-space:nowrap;color:#d8c8ff;background:#1b1040d9;box-shadow:0 0 0 2px,0 0 1.5em #a78bff80}[hidden]{display:none}@media(max-aspect-ratio:1){[aria-label=Pause]{top:13vmin}}</style>
 <canvas aria-label="Long Way Home. Hold any key to swing on a planet, let go to fly."></canvas>
 <button hidden aria-label="Pause"></button>
+<button hidden id="s"></button>
 <script type="module">/*SCRIPT*/</script>
 </html>

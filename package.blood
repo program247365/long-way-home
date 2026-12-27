@@ -4,5 +4,6 @@ Package {
     version: "0.1.0"
     src: "game"
     caps: []
+    test_caps: [.Scheduler, .Stdio]
     ffi: Ffi { symbols: ["g_*", "a_*"] }
 }

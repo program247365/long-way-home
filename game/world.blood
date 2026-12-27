@@ -7,6 +7,11 @@ pub const PARTS: u64 = 1024
 pub const INSTS: u64 = 4096
 pub const TRAIL: u64 = 40
 pub const POPS: u64 = 8
+/// Room for about five thousand presses. A trip home takes a few hundred.
+pub const TAPE: u64 = 8192
+
+/// The rules only ever move by this many seconds, so the same presses always make the same trip.
+pub const TICK: f32 = 1.0 / 240.0
 
 /// Distance between anchors, anchors per sector, and the sectors before Earth.
 pub const CHUNK: f32 = 520.0
@@ -55,6 +60,7 @@ pub const PINK: u32 = 0xffb45aff
 pub const RED: u32 = 0xff4038ff
 pub const GREEN: u32 = 0xff9cff6a
 pub const ROCKY: u32 = 0xff7f93b0
+pub const GHOST: u32 = 0xffffa0c0
 
 /// Sound events, one bit each. `synth.blood` turns them into voices.
 pub const S_GRAB: u32 = 1
@@ -117,11 +123,14 @@ pub struct World {
     best: f32
     /// Developer jump: start in this sector (`#3` in the URL).
     warp: u32
+    /// Bytes of `tape` worth sharing: set on landing, zero until then.
+    share: u32
     uni: [f32; 16]
 
     // Run
     mode: u32
     clock: f32
+    ticks: u32
     mode_t: f32
     run_t: f32
     seed: u32
@@ -139,6 +148,12 @@ pub struct World {
     gold: bool
     /// The bot is playing behind the title.
     demo: bool
+    /// Real time not yet turned into ticks.
+    left: f32
+    /// The ghost's time to beat. Zero is no ghost; below zero is a link that did not fly.
+    race: f32
+    /// This world is a recorded trip. It reads its tape instead of writing it.
+    ghost: bool
 
     // Astronaut
     x: f32
@@ -201,5 +216,11 @@ pub struct World {
     fade: [f32; 1024]
     pcol: [u32; 1024]
 
+    /// Bytes used, the next to read, and ticks since the button changed (or until it will).
+    tape_n: u32
+    tape_at: u32
+    gap: u32
+    /// The page expects these two last, in this order.
+    tape: [u8; 8192]
     out: [Inst; 4096]
 }

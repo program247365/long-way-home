@@ -1,0 +1,78 @@
+/// Recording a trip and flying it again. A tape is the road's number, then the ticks between
+/// changes of the button, seven bits to a byte. The rules supply everything else.
+namespace game
+
+/// The longest trip a link may hold: one hour.
+const LONGEST: u32 = 240 * 3600
+
+/// Go to the start of the tape, to write it or to read it.
+pub fn World.rewind(mut w: World) {
+    w.tape_at = 1
+    w.gap = 0
+    if w.ghost {
+        w.held = false
+        return
+    }
+    w.tape[0] = (w.lap & 255).to_u8()
+    // A tape past the end is a trip that can't be shared.
+    w.tape_n = if w.lap < 256 { 1 } else { TAPE.to_u32() + 1 }
+}
+
+/// Write down how long the button stayed as it was.
+pub fn World.write_gap(mut w: World) {
+    if w.ghost { return }
+    let rest = w.gap
+    w.gap = 0
+    loop {
+        if w.tape_n.to_u64() >= TAPE {
+            w.tape_n = TAPE.to_u32() + 1
+            return
+        }
+        let more = rest > 127
+        w.tape[w.tape_n.to_u64()] = ((rest & 127) | (if more { 128u32 } else { 0 })).to_u8()
+        w.tape_n += 1
+        rest >>= 7
+        if !more { return }
+    }
+}
+
+/// Fly one tick of the tape. False when it has run out or makes no sense.
+fn World.replay(mut w: World) -> bool {
+    let hold = w.held
+    while w.gap == 0 {
+        let shift: u32 = 0
+        loop {
+            if w.tape_at >= w.tape_n || shift > 14 { return false }
+            let b = w.tape[w.tape_at.to_u64()].to_u32()
+            w.tape_at += 1
+            w.gap |= (b & 127) << shift
+            shift += 7
+            if b < 128 { break }
+        }
+        hold = !hold
+    }
+    w.gap -= 1
+    w.advance(hold)
+    true
+}
+
+/// Fly a whole tape at once. Answers its time, or zero unless it ends exactly at home,
+/// so a damaged link, an invented time or a trip under older rules is refused.
+pub fn World.prove(mut w: World, bytes: u32) -> f32 {
+    w.ghost = true
+    w.tape_n = bytes
+    if bytes < 2 || bytes.to_u64() > TAPE { return 0.0 }
+    w.lap = w.tape[0].to_u32()
+    w.begin(PLAY)
+    for _ in 0..LONGEST {
+        if w.mode == HOME || !w.replay() { break }
+    }
+    if w.mode == HOME && w.gap == 0 && w.tape_at == w.tape_n { w.run_t } else { 0.0 }
+}
+
+/// Bring the ghost to the same moment of the race. Slow motion, pauses and deaths stop the race
+/// clock, so this shows where it was at your time, not on its own watch.
+pub fn World.follow(mut w: World, clock: f32) {
+    if w.run_t > clock + 0.1 { w.begin(PLAY) }
+    while w.run_t < clock && w.mode != HOME && w.replay() {}
+}

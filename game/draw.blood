@@ -283,6 +283,24 @@ fn World.hero(mut w: World, dt: f32) {
     w.figure(Pose { x, y, ux, uy, s: w.scale * 1.4 }, 1.0, w.tether != 0)
 }
 
+/// Someone else's trip, faint, with the rope they were on.
+fn World.spectre(mut w: World, g: World) {
+    if g.mode != PLAY { return }
+    for i in 1..TRAIL {
+        let (x, y, x2, y2) = (g.trail_x[i - 1], g.trail_y[i - 1], g.trail_x[i], g.trail_y[i])
+        if hypot(x2 - x, y2 - y) < 200.0 { w.line(x, y, x2, y2, 2.0, 12.0, faded(GHOST, 0.5 - i.to_f32() / 80.0)) }
+    }
+    if g.tether != 0 {
+        let e = g.ents[(g.tether - 1).to_u64()]
+        w.line(g.x, g.y, e.x, e.y, 1.2, 10.0, faded(GHOST, 0.5))
+    }
+    w.dot(g.x, g.y, 4.0, 50.0, faded(GHOST, 0.5))
+    let (x, y) = w.eye(g.x, g.y)
+    let first = w.insts.to_u64()
+    w.figure(Pose { x, y, ux: if w.tall { -g.uy } else { g.ux }, uy: if w.tall { g.ux } else { g.uy }, s: w.scale * 1.4 }, 1.0, g.tether != 0)
+    for i in first..w.insts.to_u64() { w.out[i].color = faded(blend(w.out[i].color, GHOST, 0.6), 0.55) }
+}
+
 pub fn words(m: u32) -> str {
     match m {
         M_PERFECT => "PERFECT!"
@@ -323,7 +341,7 @@ fn World.bar(mut w: World, x: f32, x2: f32, y: f32, r: f32, g: f32, color: u32) 
     w.put(Inst { x: (x + x2) * 0.5, y, hx: (x2 - x) * 0.5, hy: 0.0, r, g, color, kind: K_GLOW })
 }
 
-fn World.hud(mut w: World) {
+fn World.hud(mut w: World, g: World) {
     let hw = w.uni[0]
     let top: f32 = w.uni[1] - (if w.tall { 90.0f32 } else { 44.0 })
     let span: f32 = std.num.min(hw * 0.5, 420.0)
@@ -340,6 +358,14 @@ fn World.hud(mut w: World) {
     let left = std.num.max(EARTH_X - w.x, 0.0).to_u32()
     let _ = w.number(left, 22.0, top - 42.0, 26.0, faded(WHITE, 0.8))
     w.text("KM", 48.0, top - 42.0, 26.0, faded(WHITE, 0.5))
+    if w.race > 0.0 {
+        let there = lerp(-span, span, unit(g.x / EARTH_X))
+        w.bar(there, there, top, 5.0, 16.0, GHOST)
+        let ahead = w.x >= g.x
+        let color = if ahead { GREEN } else { RED }
+        let _ = w.number((w.x - g.x).abs().to_u32(), -10.0, top - 82.0, 26.0, color)
+        w.text(if ahead { "AHEAD" } else { "BEHIND" }, 60.0, top - 82.0, 26.0, color)
+    }
 
     for i in 0..3u32 {
         let x: f32 = -hw + 40.0 + 30.0 * i.to_f32()
@@ -395,7 +421,14 @@ fn World.title(mut w: World) {
     w.text("HOLD TO SWING", 0.0, y, 44.0, WHITE)
     w.text("LET GO TO FLY", 0.0, y - 66.0, 44.0, WHITE)
     w.text("PRESS ANYTHING", 0.0, y - 170.0, 34.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0)))
-    if w.best > 0.0 { w.time(w.best, 0.0, y - 230.0, 30.0, faded(WHITE, 0.6)) }
+    if w.race > 0.0 {
+        w.text("RACE THE GHOST", 0.0, y - 230.0, 40.0, GHOST)
+        w.time(w.race, 0.0, y - 285.0, 40.0, GHOST)
+    } else if w.race < 0.0 {
+        w.text("THAT GHOST IS LOST IN SPACE", 0.0, y - 230.0, 28.0, RED)
+    } else if w.best > 0.0 {
+        w.time(w.best, 0.0, y - 230.0, 30.0, faded(WHITE, 0.6))
+    }
 }
 
 /// Teach the two halves of the button, each while time stands still.
@@ -456,10 +489,13 @@ fn World.homecoming(mut w: World) {
     w.text("THE DOG MISSED YOU", 0.0, top - 150.0, 40.0, WHITE)
     let y2: f32 = top - 160.0 - gap
     w.time(w.run_t, 0.0, y2, 64.0, CYAN)
-    if w.best >= w.run_t { w.text("NEW BEST!", 0.0, y2 - gap, 36.0, GOLD) } else if w.best > 0.0 { w.time(w.best, 0.0, y2 - gap, 32.0, faded(WHITE, 0.6)) }
+    if w.race > 0.0 {
+        let won = w.run_t < w.race
+        w.text(if won { "YOU BEAT THE GHOST" } else { "THE GHOST BEAT YOU" }, 0.0, y2 - gap, 34.0, if won { GREEN } else { RED })
+    } else if w.best >= w.run_t { w.text("NEW BEST!", 0.0, y2 - gap, 36.0, GOLD) } else if w.best > 0.0 { w.time(w.best, 0.0, y2 - gap, 32.0, faded(WHITE, 0.6)) }
     w.text("DEATHS", -60.0, y2 - gap * 1.9, 30.0, faded(WHITE, 0.7))
     w.number(w.deaths, 90.0, y2 - gap * 1.9, 30.0, WHITE)
-    if w.mode_t > 2.0 { w.text("PRESS TO GET LOST AGAIN", 0.0, -hh + 60.0, 32.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0))) }
+    if w.mode_t > 2.0 { w.text(if w.race > w.run_t || w.race <= 0.0 { "PRESS TO GET LOST AGAIN" } else { "PRESS FOR A REMATCH" }, 0.0, -hh + 60.0, 32.0, faded(GOLD, 0.65 + 0.35 * sin(w.clock * 5.0))) }
 }
 
 pub fn World.paused(mut w: World) {
@@ -469,7 +505,7 @@ pub fn World.paused(mut w: World) {
 }
 
 /// Draw the frame. Order is depth: the first instance is furthest away.
-pub fn World.render(mut w: World, dt: f32, aspect: f32) {
+pub fn World.render(mut w: World, g: World, dt: f32, aspect: f32) {
     w.look(dt, aspect)
     w.uniforms()
     w.insts = 0
@@ -478,6 +514,7 @@ pub fn World.render(mut w: World, dt: f32, aspect: f32) {
     if w.x > EARTH_X - 4000.0 { w.show(Inst { x: EARTH_AT, y: 0.0, hx: 0.0, hy: 0.0, r: EARTH_R, g: 260.0, color: WHITE, kind: K_EARTH }) }
     w.walls()
     w.things()
+    if w.race > 0.0 && !w.demo && !w.landed { w.spectre(g) }
     if !w.landed && w.mode != DEAD {
         w.wake()
         w.hero(dt)
@@ -488,7 +525,7 @@ pub fn World.render(mut w: World, dt: f32, aspect: f32) {
     }
     if w.mode == PLAY || w.mode == DEAD && !w.demo {
         w.pop_words()
-        w.hud()
+        w.hud(g)
         w.banner()
         w.lesson()
     }

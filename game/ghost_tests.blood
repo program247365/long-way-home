@@ -1,0 +1,80 @@
+namespace game
+
+/// Watch the title for a while, press, and let the bot fly home. The tape is recorded on the way.
+priv fn recorded(lap: u32, idle: u32) -> World {
+    let w = blank()
+    w.begin(TITLE)
+    // Leftovers of an earlier trip must not show up in the next one.
+    for _ in 0..idle { w.advance(false) }
+    w.race = 1.0
+    w.lap = lap
+    w.advance(true)
+    let hold = true
+    for t in 0..240 * 900u32 {
+        if w.mode == HOME { break }
+        if t % 3 == 0 { hold = w.bot() }
+        w.advance(hold)
+    }
+    w
+}
+
+priv fn ghost_of(w: World) -> World {
+    let g = blank()
+    g.tape = w.tape
+    g
+}
+
+test "a ghost flies the same trip to the last bit" {
+    for i in 0..6u32 {
+        let w = recorded(i % 4, i * 1777)
+        let g = ghost_of(w)
+        assert w.mode == HOME
+        assert g.prove(w.tape_n) == w.run_t
+        assert g.x == w.x && g.y == w.y && g.vx == w.vx && g.vy == w.vy && g.score == w.score && g.deaths == w.deaths
+    }
+}
+
+test "a ghost can be raced again and again" {
+    let w = recorded(1, 0)
+    let g = ghost_of(w)
+    assert g.prove(w.tape_n) == w.run_t
+    for _ in 0..2u32 {
+        g.follow(0.0)
+        assert g.run_t < 0.1
+        for s in 1..20u32 {
+            g.follow(s.to_f32())
+            assert g.run_t >= s.to_f32() && g.run_t < s.to_f32() + 0.01
+        }
+        g.follow(w.run_t)
+        assert g.mode == HOME && g.x == w.x && g.run_t == w.run_t
+    }
+}
+
+test "a damaged link is refused" {
+    let w = recorded(0, 0)
+    for i in 0..12u32 {
+        let g = ghost_of(w)
+        let at = 1 + (hash(i, 3) % (w.tape_n - 1)).to_u64()
+        g.tape[at] = g.tape[at] ^ 1
+        assert g.prove(w.tape_n) == 0.0
+    }
+    let g = ghost_of(w)
+    assert g.prove(w.tape_n - 1) == 0.0 && g.prove(0) == 0.0 && g.prove(9000) == 0.0
+}
+
+test "nonsense links are refused, whatever they hold" {
+    for i in 0..60u32 {
+        let g = blank()
+        for j in 0..TAPE { g.tape[j] = (hash(i, j.to_u32()) >> 24).to_u8() }
+        assert g.prove(2 + hash(i, 1) % 8191) == 0.0
+    }
+}
+
+/// `smoke.mjs` reads this line and flies the same tape in the wasm that ships.
+test "print a ghost" {
+    let w = recorded(1, 500)
+    assert w.mode == HOME
+    let bytes = ""
+    for i in 0..w.tape_n.to_u64() { bytes = "$bytes ${w.tape[i]}" }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("GHOST ${w.run_t.to_bits()}$bytes") }
+}
