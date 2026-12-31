@@ -32,3 +32,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.22, [Bun](https://bun.s
 
 [docs/](docs/README.md) teaches Blood through this code, explains how the game is put together,
 and measures which size and speed tricks were worth it.
+
+## License
+
+[MIT](LICENSE)
